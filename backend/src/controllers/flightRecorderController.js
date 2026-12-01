@@ -1,4 +1,4 @@
-
+import workspaceService from '../services/workspaceService.js';
 import flightRecorderService from '../services/flightRecorderService.js';
 
 export const getWorkspaceEvents = async (req, res) => {
@@ -15,7 +15,14 @@ export const getWorkspaceEvents = async (req, res) => {
         message: 'Invalid workspace ID.',
       });
     }
+    const workspace = await workspaceService.getWorkspace(workspaceId);
 
+    if (!workspace || workspace.type !== 'professional') {
+      return res.status(403).json({
+        success: false,
+        message: 'Flight Recorder is available only in Professional Workspaces.',
+      });
+    }
     const requestedLimit = Number.parseInt(req.query.limit, 10);
     const limit = Number.isFinite(requestedLimit)
       ? Math.min(Math.max(requestedLimit, 1), 1000)

@@ -2,6 +2,7 @@
 import fs from 'fs';
 import path from 'path';
 import { STORAGE_ROOT } from '../config/workspaceConfig.js';
+import workspaceService from './workspaceService.js';
 
 class FlightRecorderService {
   constructor() {
@@ -67,38 +68,47 @@ class FlightRecorderService {
   }
 
 
-  async record(workspaceId, event) {
-    try {
-      const safeEvent = this.sanitize(event || {});
+async record(workspaceId, event) {
+  try {
+    const workspace = await workspaceService.getWorkspace(workspaceId);
 
-      const entry = {
-        ...safeEvent,
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
-        workspaceId,
-        timestamp: new Date().toISOString(),
-      };
-
-      const line = JSON.stringify(entry);
-
-      // Prevent a single event from creating an oversized log entry.
-      if (line.length > 10000) {
-        return null;
-      }
-
-      await fs.promises.appendFile(
-        this.getLogPath(workspaceId),
-        line + '\n',
-        'utf8'
-      );
-
-      return entry;
-    } catch (error) {
-      console.error('[Flight Recorder]', error.message);
+    if (!workspace || workspace.type !== 'professional') {
       return null;
     }
-  }
 
+    const safeEvent = this.sanitize(event || {});
+
+    const entry = {
+      ...safeEvent,
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+      workspaceId,
+      timestamp: new Date().toISOString(),
+    };
+
+    const line = JSON.stringify(entry);
+
+    if (line.length > 10000) {
+      return null;
+    }
+
+    await fs.promises.appendFile(
+      this.getLogPath(workspaceId),
+      line + '\n',
+      'utf8'
+    );
+
+    return entry;
+  } catch (error) {
+    console.error('[Flight Recorder]', error.message);
+    return null;
+  }
+}
   async getEvents(workspaceId, limit = 100) {
+    const workspace = await workspaceService.getWorkspace(workspaceId);
+
+    if (!workspace || workspace.type !== 'professional') {
+      return [];
+    }
     const logPath = this.getLogPath(workspaceId);
 
     try {

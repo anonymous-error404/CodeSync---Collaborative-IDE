@@ -212,6 +212,12 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
   const [studentAccess, setStudentAccess] = useState<StudentAccessLevel>(workspace.studentAccess || 'editor');
 
   const workspaceType = (workspace.type || 'educational') as WorkspaceType;
+  useEffect(() => {
+  if (workspaceType !== 'professional') {
+    setShowFlightRecorder(false);
+    setShowObservability(false);
+  }
+}, [workspaceType]);
 
   const isTeacher = currentRole === 'teacher' || sessionRole === 'teacher' || currentRole === 'owner' || currentRole === 'admin';
   const isStudent = currentRole === 'student' || (!isTeacher && sessionRole === 'student');
@@ -2721,6 +2727,8 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
                 </span>
               </div>
             </button>
+	{workspaceType === 'professional' && (
+           <>
 	    {/* Flight Recorder Button */}
 <button
   onClick={() => setShowFlightRecorder(v => {
@@ -2779,6 +2787,8 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
     LIVE
   </span>
 </button>
+  </>
+)}
 
             {/* Environment Manager Button */}
             <button
@@ -3563,7 +3573,7 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
       )}
 
       {/* Flight Recorder Panel Overlay */}
-{showFlightRecorder && (
+{workspaceType === 'professional' && showFlightRecorder && (
   <FlightRecorderPanel
     workspaceId={workspace.id}
     token={token}
@@ -3572,7 +3582,7 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
 )}
 
      {/* In-IDE Observability Panel */}
-{showObservability && (
+{workspaceType === 'professional' && showObservability && (
   <ObservabilityPanel
     workspaceId={workspace.id}
     token={token}

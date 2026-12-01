@@ -31,19 +31,31 @@ function cancelWorkspaceHibernation(workspaceId) {
   }
 }
 
-function scheduleWorkspaceHibernation(workspaceId) {
+async function scheduleWorkspaceHibernation(workspaceId) {
+  const workspace = await workspaceService.getWorkspace(workspaceId);
+
+  if (!workspace || workspace.type !== 'professional') {
+    cancelWorkspaceHibernation(workspaceId);
+    return;
+  }
+
   cancelWorkspaceHibernation(workspaceId);
 
   const timer = setTimeout(async () => {
     hibernationTimers.delete(workspaceId);
 
-// Recheck before stopping anything
-if (workspaceService.getActiveUsers(workspaceId) > 0) {
-  console.log(`[Hibernation] Skipped for workspace ${workspaceId}: users are still active`);
-  return;
-}
-
     try {
+      const currentWorkspace = await workspaceService.getWorkspace(workspaceId);
+
+      if (!currentWorkspace || currentWorkspace.type !== 'professional') {
+        return;
+      }
+
+      if (workspaceService.getActiveUsers(workspaceId) > 0) {
+        console.log(`[Hibernation] Skipped for workspace ${workspaceId}: users are still active`);
+        return;
+      }
+
       await executionService.stopWorkspaceExecutions(workspaceId);
       console.log(`[Hibernation] Workspace ${workspaceId} hibernated`);
     } catch (error) {
@@ -53,6 +65,7 @@ if (workspaceService.getActiveUsers(workspaceId) > 0) {
 
   hibernationTimers.set(workspaceId, timer);
 }
+
 /**
  * Broadcast an updated file tree to every client connected to a workspace room.
  * Called by workspaceController after create / delete / rename file operations.
@@ -137,7 +150,9 @@ const leaveCurrentWorkspace = () => {
   workspaceService.decrementUserCount(workspaceId);
 
   if (workspaceService.getActiveUsers(workspaceId) === 0) {
-    scheduleWorkspaceHibernation(workspaceId);
+    scheduleWorkspaceHibernation(workspaceId).catch((error) => {
+  console.error(`[Hibernation] Failed to schedule for ${workspaceId}:`, error);
+});
   }
 
   socket.to(roomName).emit('user-left', { socketId: socket.id });
