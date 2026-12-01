@@ -1,3 +1,4 @@
+import flightRecorderService from '../services/flightRecorderService.js';
 import workspaceService from '../services/workspaceService.js';
 import storageService from '../services/storageService.js';
 import executionService from '../services/executionService.js';
@@ -11,11 +12,47 @@ import { checkPathLocked } from '../controllers/lockController.js';
 /**
  * Attaches real-time workspace socket event handlers to Socket.io server.
  * Enforces both Workspace RBAC (Professional) and Teaching Session RBAC (Education).
- * @param {import('socket.io').Server} io 
+ * @param {import('socket.io').Server} io
  */
 // Module-level namespace reference so REST controllers can broadcast file tree updates without circular imports
 let _workspaceNamespace = null;
 
+// Deep Hibernation: stop idle workspace executions after 15 minutes
+const HIBERNATION_DELAY_MS = 10 * 1000;
+const hibernationTimers = new Map();
+
+function cancelWorkspaceHibernation(workspaceId) {
+  const timer = hibernationTimers.get(workspaceId);
+
+  if (timer) {
+    clearTimeout(timer);
+    hibernationTimers.delete(workspaceId);
+    console.log(`[Hibernation] Cancelled for workspace ${workspaceId}`);
+  }
+}
+
+function scheduleWorkspaceHibernation(workspaceId) {
+  cancelWorkspaceHibernation(workspaceId);
+
+  const timer = setTimeout(async () => {
+    hibernationTimers.delete(workspaceId);
+
+// Recheck before stopping anything
+if (workspaceService.getActiveUsers(workspaceId) > 0) {
+  console.log(`[Hibernation] Skipped for workspace ${workspaceId}: users are still active`);
+  return;
+}
+
+    try {
+      await executionService.stopWorkspaceExecutions(workspaceId);
+      console.log(`[Hibernation] Workspace ${workspaceId} hibernated`);
+    } catch (error) {
+      console.error(`[Hibernation] Failed for ${workspaceId}:`, error);
+    }
+  }, HIBERNATION_DELAY_MS);
+
+  hibernationTimers.set(workspaceId, timer);
+}
 /**
  * Broadcast an updated file tree to every client connected to a workspace room.
  * Called by workspaceController after create / delete / rename file operations.
@@ -71,6 +108,44 @@ function initWorkspaceSockets(io) {
     attachWhiteboardSocketHandlers(socket, workspaceNamespace);
 
     const inRoom = (wsId) => !!wsId && socket.rooms.has(`workspace:${wsId}`);
+    // Clean up workspace presence exactly once when switching or disconnecting
+const leaveCurrentWorkspace = () => {
+  if (!currentWorkspaceId) return;
+
+  const workspaceId = currentWorkspaceId;
+  const roomName = `workspace:${workspaceId}`;
+
+  // Clean up voice call presence
+  const call = activeCalls.get(roomName);
+  if (call && call.teacherSocketId === socket.id) {
+    activeCalls.delete(roomName);
+    socket.to(roomName).emit('voice-ended');
+  } else if (call) {
+    workspaceNamespace.to(call.teacherSocketId).emit('voice-peer-left', {
+      socketId: socket.id,
+    });
+  }
+
+  // Notify others if a teacher disconnects
+  if (socket.sessionRole === 'teacher') {
+    socket.to(roomName).emit('session:teacher_disconnected', {
+      username: socket.username,
+      message: 'The teacher has disconnected',
+    });
+  }
+
+  workspaceService.decrementUserCount(workspaceId);
+
+  if (workspaceService.getActiveUsers(workspaceId) === 0) {
+    scheduleWorkspaceHibernation(workspaceId);
+  }
+
+  socket.to(roomName).emit('user-left', { socketId: socket.id });
+  socket.to(roomName).emit('remote-cursor-remove', { socketId: socket.id });
+
+  socket.leave(roomName);
+  currentWorkspaceId = null;
+};
 
     // User joins workspace room
     socket.on('join-workspace', async ({ workspaceId, token }) => {
@@ -141,6 +216,11 @@ function initWorkspaceSockets(io) {
         socket.emit('workspace-error', { message: msg });
         return;
       }
+      const isNewWorkspaceJoin = currentWorkspaceId !== workspaceId;
+
+if (currentWorkspaceId && isNewWorkspaceJoin) {
+  leaveCurrentWorkspace();
+}
 
       socket.userId = decoded.id;
       socket.username = decoded.username;
@@ -153,11 +233,15 @@ function initWorkspaceSockets(io) {
         : membership.studentAccess ||
           (membership.role === 'tester' || membership.role === 'viewer' ? 'viewer' : 'editor');
 
-      currentWorkspaceId = workspaceId;
-      const roomName = `workspace:${workspaceId}`;
+currentWorkspaceId = workspaceId;
+const roomName = `workspace:${workspaceId}`;
 
-      socket.join(roomName);
-      workspaceService.incrementUserCount(workspaceId);
+if (isNewWorkspaceJoin) {
+  socket.join(roomName);
+  workspaceService.incrementUserCount(workspaceId);
+}
+
+cancelWorkspaceHibernation(workspaceId);
 
       // Voice call presence for late joiners
       const call = activeCalls.get(roomName);
@@ -193,16 +277,17 @@ function initWorkspaceSockets(io) {
       console.log(`[Socket] User ${socket.username} (${socket.id}) joined ${roomName} as [${socket.role}] / session:[${socket.sessionRole}] (locked: ${socket.editorLocked})`);
 
       // Notify others in the workspace room
-      socket.to(roomName).emit('user-joined', {
-        socketId: socket.id,
-        userId: socket.userId,
-        username: socket.username,
-        role: socket.role,
-        sessionRole: socket.sessionRole,
-        studentAccess: socket.studentAccess,
-        activeUsers: workspaceService.getActiveUsers(workspaceId),
-      });
-
+if (isNewWorkspaceJoin) {
+  socket.to(roomName).emit('user-joined', {
+    socketId: socket.id,
+    userId: socket.userId,
+    username: socket.username,
+    role: socket.role,
+    sessionRole: socket.sessionRole,
+    studentAccess: socket.studentAccess,
+    activeUsers: workspaceService.getActiveUsers(workspaceId),
+  });
+}
       // Send initial file tree to joining client
       try {
         const isStudentWithoutSession = isEducational && socket.role === 'student' && !activeSession;
@@ -280,16 +365,25 @@ function initWorkspaceSockets(io) {
         return;
       }
 
-      try {
-        await storageService.writeFile(workspaceId, filePath, content);
+try {
+  await storageService.writeFile(workspaceId, filePath, content);
 
-        socket.to(`workspace:${workspaceId}`).emit('file-updated', {
-          filePath,
-          content,
-          updatedBy: socket.id,
-          username: socket.username || 'Collaborator',
-        });
-      } catch (err) {
+  // Flight Recorder: file saved
+  void flightRecorderService.record(workspaceId, {
+    type: 'file.saved',
+    userId: socket.userId || 'guest',
+    username: socket.username || 'Collaborator',
+    filePath,
+    method: 'websocket',
+  });
+
+  socket.to(`workspace:${workspaceId}`).emit('file-updated', {
+    filePath,
+    content,
+    updatedBy: socket.id,
+    username: socket.username || 'Collaborator',
+  });
+} catch (err) {
         socket.emit('workspace-error', { message: `Failed to sync file: ${err.message}` });
       }
     });
@@ -830,6 +924,19 @@ function initWorkspaceSockets(io) {
         socket.emit('execution-started', { filePath, isGlobal: false, initiatedBy: username });
       }
 
+
+      const executionStartedAt = Date.now();
+      let stdoutBytes = 0;
+      let stderrBytes = 0;
+
+      void flightRecorderService.record(workspaceId, {
+        type: 'code.execution.started',
+        userId,
+        username,
+        filePath,
+        isGlobal: runGlobally,
+      });
+
       try {
         await executionService.executeFile({
           workspaceId,
@@ -837,29 +944,77 @@ function initWorkspaceSockets(io) {
           username,
           isGlobal: runGlobally,
           filePath,
+
           onStdout: (chunk) => {
+            stdoutBytes += Buffer.byteLength(String(chunk), 'utf8');
+
             if (runGlobally) {
               workspaceNamespace.to(roomName).emit('execution-stdout', { chunk, isGlobal: true });
             } else {
               socket.emit('execution-stdout', { chunk, isGlobal: false });
             }
           },
+
           onStderr: (chunk) => {
+            stderrBytes += Buffer.byteLength(String(chunk), 'utf8');
+
             if (runGlobally) {
               workspaceNamespace.to(roomName).emit('execution-stderr', { chunk, isGlobal: true });
             } else {
               socket.emit('execution-stderr', { chunk, isGlobal: false });
             }
           },
-          onExit: (exitCode) => {
-            if (runGlobally) {
-              workspaceNamespace.to(roomName).emit('execution-finished', { exitCode, isGlobal: true });
-            } else {
-              socket.emit('execution-finished', { exitCode, isGlobal: false });
-            }
-          },
+
+          onExit: (exitCode, result = {}) => {
+  const timedOut = result.reason === 'timeout';
+
+  void flightRecorderService.record(workspaceId, {
+    type: timedOut
+      ? 'code.execution.timeout'
+      : 'code.execution.finished',
+    userId,
+    username,
+    filePath,
+    isGlobal: runGlobally,
+    exitCode,
+    status: timedOut
+      ? 'timeout'
+      : exitCode === 0
+        ? 'success'
+        : 'failed',
+    durationMs: Date.now() - executionStartedAt,
+    stdoutBytes,
+    stderrBytes,
+  });
+
+  if (runGlobally) {
+    workspaceNamespace.to(roomName).emit('execution-finished', {
+      exitCode,
+      isGlobal: true,
+      timedOut,
+    });
+  } else {
+    socket.emit('execution-finished', {
+      exitCode,
+      isGlobal: false,
+      timedOut,
+    });
+  }
+},
         });
       } catch (err) {
+        void flightRecorderService.record(workspaceId, {
+          type: 'code.execution.failed',
+          userId,
+          username,
+          filePath,
+          isGlobal: runGlobally,
+          error: err.message,
+          durationMs: Date.now() - executionStartedAt,
+          stdoutBytes,
+          stderrBytes,
+        });
+
         if (runGlobally) {
           workspaceNamespace.to(roomName).emit('execution-stderr', { chunk: `Execution failed: ${err.message}\n`, isGlobal: true });
           workspaceNamespace.to(roomName).emit('execution-finished', { exitCode: -1, isGlobal: true });
@@ -867,15 +1022,16 @@ function initWorkspaceSockets(io) {
           socket.emit('execution-stderr', { chunk: `Execution failed: ${err.message}\n`, isGlobal: false });
           socket.emit('execution-finished', { exitCode: -1, isGlobal: false });
         }
-      }
-    });
+	}
+      });
+
 
     // Stop execution
     socket.on('stop-execution', ({ workspaceId, targetUserId, isGlobal }) => {
       if (!workspaceId) return;
       if (
-        socket.role === 'viewer' || 
-        socket.role === 'no-view' || 
+        socket.role === 'viewer' ||
+        socket.role === 'no-view' ||
         (socket.role === 'student' && socket.studentAccess !== 'editor')
       ) {
         socket.emit('workspace-error', { message: 'Viewers cannot modify execution' });
@@ -945,6 +1101,14 @@ function initWorkspaceSockets(io) {
       const userId = socket.userId || 'guest';
       const username = socket.username || 'User';
 
+      // Flight Recorder: terminal command started
+void flightRecorderService.record(workspaceId, {
+  type: 'terminal.command.started',
+  userId,
+  username,
+  command,
+  isGlobal: runGlobally,
+});
       if (runGlobally) {
         workspaceNamespace.to(roomName).emit('execution-started', { filePath: command, isGlobal: true, initiatedBy: username, isTerminal: true });
       } else {
@@ -959,6 +1123,13 @@ function initWorkspaceSockets(io) {
           isGlobal: runGlobally,
           command,
           onStdout: (chunk) => {
+	   void flightRecorderService.record(workspaceId, {
+    type: 'terminal.stdout',
+    userId,
+    username,
+    chunk,
+    isGlobal: runGlobally,
+  });
             if (runGlobally) {
               workspaceNamespace.to(roomName).emit('execution-stdout', { chunk, isGlobal: true });
             } else {
@@ -966,6 +1137,13 @@ function initWorkspaceSockets(io) {
             }
           },
           onStderr: (chunk) => {
+	   void flightRecorderService.record(workspaceId, {
+    type: 'terminal.stderr',
+    userId,
+    username,
+    chunk,
+    isGlobal: runGlobally,
+  });
             if (runGlobally) {
               workspaceNamespace.to(roomName).emit('execution-stderr', { chunk, isGlobal: true });
             } else {
@@ -974,6 +1152,15 @@ function initWorkspaceSockets(io) {
           },
           onExit: (exitCode) => {
             const currentCwd = executionService.getCwd(runGlobally ? `${workspaceId}:global` : `${workspaceId}:${userId}`, workspaceId);
+	    void flightRecorderService.record(workspaceId, {
+  type: 'terminal.command.finished',
+  userId,
+  username,
+  command,
+  exitCode,
+  cwd: currentCwd,
+  isGlobal: runGlobally,
+});
             if (runGlobally) {
               workspaceNamespace.to(roomName).emit('execution-finished', { exitCode, isGlobal: true, command, cwd: currentCwd });
             } else {
@@ -1487,35 +1674,11 @@ function initWorkspaceSockets(io) {
       }
     });
 
-    // Disconnect handler
-    socket.on('disconnect', () => {
-      if (currentWorkspaceId) {
-        const callRoom = `workspace:${currentWorkspaceId}`;
-        const call = activeCalls.get(callRoom);
-        if (call && call.teacherSocketId === socket.id) {
-          activeCalls.delete(callRoom);
-          socket.to(callRoom).emit('voice-ended');
-        } else if (call) {
-          workspaceNamespace.to(call.teacherSocketId).emit('voice-peer-left', { socketId: socket.id });
-        }
-
-        if (socket.sessionRole === 'teacher') {
-          socket.to(callRoom).emit('session:teacher_disconnected', {
-            username: socket.username,
-            message: 'The teacher has disconnected',
-          });
-        }
-
-        workspaceService.decrementUserCount(currentWorkspaceId);
-        socket.to(`workspace:${currentWorkspaceId}`).emit('user-left', {
-          socketId: socket.id,
-        });
-        socket.to(`workspace:${currentWorkspaceId}`).emit('remote-cursor-remove', {
-          socketId: socket.id,
-        });
-      }
-      console.log(`[Socket] Client disconnected: ${socket.id}`);
-    });
+// Disconnect handler
+socket.on('disconnect', () => {
+  leaveCurrentWorkspace();
+  console.log(`[Socket] Client disconnected: ${socket.id}`);
+});
   });
 }
 

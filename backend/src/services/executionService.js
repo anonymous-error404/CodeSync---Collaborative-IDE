@@ -11,6 +11,11 @@ import {
 } from '../config/dockerConfig.js';
 import { detectPortFromOutput, clearPreviewPort } from './previewService.js';
 
+const DOCKER_COMMAND = process.env.DOCKER_PATH ||
+  (process.platform === 'win32' && process.env.LOCALAPPDATA
+    ? path.join(process.env.LOCALAPPDATA, 'Programs', 'DockerDesktop', 'resources', 'bin', 'docker.exe')
+    : 'docker');
+
 class ExecutionService {
   constructor() {
     // Map<envKey, { process: ChildProcess, containerName: string|null, workspaceId: string, userId: string|number, username: string, isGlobal: boolean, filePath: string, isDocker: boolean, timeoutHandle: NodeJS.Timeout, safeExit: Function, startedAt: number }>
@@ -32,25 +37,20 @@ class ExecutionService {
     }
 
     // 1. Instant check: Named Pipe (Windows) or Unix Socket (Linux/macOS)
-    if (process.platform === 'win32') {
-      const pipeExists = fs.existsSync('//./pipe/dockerDesktopLinuxEngine') || fs.existsSync('//./pipe/docker_engine');
-      if (!pipeExists) {
-        this._dockerCheckCache = { available: false, time: now };
-        return false;
-      }
-    } else {
-      const sockExists = fs.existsSync('/var/run/docker.sock') ||
-        (process.env.HOME && fs.existsSync(path.join(process.env.HOME, '.docker/run/docker.sock')));
-      if (!sockExists) {
-        this._dockerCheckCache = { available: false, time: now };
-        return false;
-      }
-    }
+if (process.platform !== 'win32') {
+  const sockExists = fs.existsSync('/var/run/docker.sock') ||
+    (process.env.HOME && fs.existsSync(path.join(process.env.HOME, '.docker/run/docker.sock')));
+
+  if (!sockExists) {
+    this._dockerCheckCache = { available: false, time: now };
+    return false;
+  }
+}
 
     // 2. Pipe exists, verify Docker server response with a tight 1.5s timeout
     return new Promise((resolve) => {
       let resolved = false;
-      const child = spawn('docker', ['version', '--format', '{{.Server.Version}}'], { shell: false });
+      const child = spawn(DOCKER_COMMAND, ['version', '--format', '{{.Server.Version}}'], { shell: false });
 
       const timer = setTimeout(() => {
         if (!resolved) {
@@ -65,7 +65,7 @@ class ExecutionService {
           this._dockerCheckCache = { available: false, time: Date.now() };
           resolve(false);
         }
-      }, 1500);
+      }, 5000);
 
       child.on('close', (code) => {
         if (!resolved) {
@@ -119,13 +119,14 @@ class ExecutionService {
       ? workspaceDir
       : path.join(workspaceDir, fileSubDir);
 
-    let exited = false;
-    const safeExit = (code) => {
-      if (exited) return;
-      exited = true;
-      this.runningContainers.delete(envKey);
-      onExit(code);
-    };
+  let exited = false;
+
+const safeExit = (code, reason = null) => {
+  if (exited) return;
+  exited = true;
+  this.runningContainers.delete(envKey);
+  onExit(code, { reason });
+};
 
     const isDocker = await this.isDockerRunning();
 
@@ -153,12 +154,12 @@ class ExecutionService {
     });
 
     console.log(`[Docker Engine] Launching container for ${envKey}: ${containerName}`);
-    const child = spawn('docker', dockerArgs, { shell: false });
+    const child = spawn(DOCKER_COMMAND, dockerArgs, { shell: false });
 
     const timeoutHandle = setTimeout(() => {
       if (this.runningContainers.has(envKey)) {
         onStderr(`\n[Server] Execution timed out (${EXECUTION_TIMEOUT_MS / 1000}s limit reached).\n`);
-        this.stopExecution(envKey);
+        this.stopExecution(envKey, 'timeout');
       }
     }, EXECUTION_TIMEOUT_MS);
 
@@ -294,7 +295,15 @@ class ExecutionService {
     // Explicitly delete host backend variables (PORT, secrets, db credentials)
     // so user applications do not collide with CodeSync's own server port (5000)
     // and cannot inspect server internal secrets.
+
     const childEnv = { ...process.env, FORCE_COLOR: '1' };
+
+// Normalize Windows PATH to prevent case-related environment conflicts
+if (process.platform === 'win32') {
+  const systemPath = process.env.PATH || process.env.Path || '';
+  childEnv.PATH = systemPath;
+  childEnv.Path = systemPath;
+}
     // Assign an isolated port per workspace (range 3100-3899)
     // so different workspaces never collide on the default port (3000)
     const portHash = Math.abs(workspaceId.split('').reduce((acc, c) => ((acc << 5) - acc) + c.charCodeAt(0), 0)) % 800;
@@ -474,7 +483,7 @@ class ExecutionService {
    * @param {string} envKey
    * @returns {boolean}
    */
-  stopExecution(envKey) {
+  stopExecution(envKey, reason = 'stopped', { skipDockerKill = false } = {}) {
     let targetKey = envKey;
     let entry = this.runningContainers.get(targetKey);
 
@@ -496,8 +505,8 @@ class ExecutionService {
     if (timeoutHandle) clearTimeout(timeoutHandle);
 
     // 1. If it's a Docker container, stop it via docker kill
-    if (isDocker && containerName) {
-      spawn('docker', ['kill', containerName], { shell: false })
+    if (isDocker && containerName && !skipDockerKill) {
+      spawn(DOCKER_COMMAND, ['kill', containerName], { shell: false })
         .on('error', () => { /* container may already be stopped */ });
     }
 
@@ -528,7 +537,7 @@ class ExecutionService {
     }
 
     this.runningContainers.delete(targetKey);
-    if (safeExit) safeExit(-1);
+    if (safeExit) safeExit(-1, reason);
     return true;
   }
 
@@ -586,15 +595,73 @@ class ExecutionService {
   /**
    * Stops all running containers or processes associated with a workspace.
    */
-  stopWorkspaceExecutions(workspaceId) {
-    let stoppedAny = false;
-    for (const [key, entry] of this.runningContainers.entries()) {
-      if (entry.workspaceId === workspaceId) {
-        this.stopExecution(key);
-        stoppedAny = true;
+    /**
+   * Stops all executions associated with a workspace and waits for shutdown.
+   * Used during workspace hibernation.
+   */
+  async stopWorkspaceExecutions(workspaceId) {
+    const executions = [...this.runningContainers.entries()]
+      .filter(([, entry]) => entry.workspaceId === workspaceId);
+
+    if (executions.length === 0) return false;
+
+    await Promise.all(executions.map(async ([key, entry]) => {
+      const { process: child, containerName, isDocker } = entry;
+
+
+
+      // Ask Docker to stop the container and wait for the command to finish.
+      if (isDocker && containerName) {
+        await new Promise((resolve) => {
+          const dockerStop = spawn(
+            DOCKER_COMMAND,
+            ['kill', containerName],
+            { shell: false }
+          );
+
+          const timeout = setTimeout(() => {
+            try {
+              dockerStop.kill();
+            } catch {
+              // Ignore an already-exited Docker CLI process.
+            }
+            resolve();
+          }, 10000);
+
+          dockerStop.once('error', () => {
+            clearTimeout(timeout);
+            resolve();
+          });
+
+          dockerStop.once('close', () => {
+            clearTimeout(timeout);
+            resolve();
+          });
+        });
       }
-    }
-    return stoppedAny;
+
+      // Preserve the existing cleanup and execution callbacks.
+      this.stopExecution(key, 'stopped', { skipDockerKill: true });
+      // Wait for the host process to close, but never wait indefinitely.
+      const waitForClose = child
+        ? new Promise((resolve) => {
+            if (child.exitCode !== null || child.signalCode !== null) {
+              resolve();
+              return;
+            }
+
+            const timeout = setTimeout(resolve, 5000);
+            child.once('close', () => {
+              clearTimeout(timeout);
+              resolve();
+            });
+          })
+        : Promise.resolve();
+
+      await waitForClose;
+    }));
+
+    return true;
   }
 
   /**
