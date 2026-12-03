@@ -6,8 +6,8 @@ import {
   Users, Layers, MessageSquare,
   Phone, Headphones,
   Lock, Unlock, Hand, HelpCircle, Bell, Radio, GraduationCap,
-  Eye, Send, EyeOff, Briefcase, Trophy, Edit3,
-  Maximize2, Minimize2, ChevronUp, ChevronDown, GitPullRequest, Crown,
+  Eye, Send, EyeOff, Briefcase, Trophy,
+  Maximize2, Minimize2, ChevronUp, ChevronDown, GitPullRequest,
   Cpu, GitBranch, FolderOpen, ChevronRight, Globe, Activity, MapPin, ShieldCheck, Sparkles, Split
 } from 'lucide-react';
 import { io, type Socket } from 'socket.io-client';

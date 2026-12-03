@@ -12,10 +12,13 @@ import {
 import { detectPortFromOutput, clearPreviewPort } from './previewService.js';
 import { credentialBrokerService } from './credentialBrokerService.js';
 
-const DOCKER_COMMAND = process.env.DOCKER_PATH ||
-  (process.platform === 'win32' && process.env.LOCALAPPDATA
+const defaultWinDocker =
+  process.platform === 'win32' && process.env.LOCALAPPDATA
     ? path.join(process.env.LOCALAPPDATA, 'Programs', 'DockerDesktop', 'resources', 'bin', 'docker.exe')
-    : 'docker');
+    : null;
+const DOCKER_COMMAND =
+  process.env.DOCKER_PATH ||
+  (defaultWinDocker && fs.existsSync(defaultWinDocker) ? defaultWinDocker : 'docker');
 
 class ExecutionService {
   constructor() {
