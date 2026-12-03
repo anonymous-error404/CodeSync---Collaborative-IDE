@@ -1,4 +1,5 @@
 import workspaceService from '../services/workspaceService.js';
+import flightRecorderService from '../services/flightRecorderService.js';
 import storageService from '../services/storageService.js';
 import asyncWrapper from '../utils/asyncWrapper.js';
 import { Op } from 'sequelize';
@@ -433,8 +434,18 @@ const saveFileContent = asyncWrapper(async (req, res) => {
     return res.status(423).json({ success: false, error: `File is locked by ${lockCheck.lock.lockedByName}` });
   }
 
-  const result = await storageService.writeFile(id, filePath, content);
-  res.status(200).json({ success: true, ...result });
+const result = await storageService.writeFile(id, filePath, content);
+
+// Flight Recorder: file saved
+void flightRecorderService.record(id, {
+  type: 'file.saved',
+  userId: req.user?.id || 'guest',
+  username: req.user?.username || 'User',
+  filePath,
+  method: 'rest-api',
+});
+
+res.status(200).json({ success: true, ...result });
 });
 
 /**

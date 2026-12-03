@@ -1,4 +1,5 @@
 import express from 'express';
+import { getWorkspaceEvents } from '../controllers/flightRecorderController.js';
 import * as controller from '../controllers/workspaceController.js';
 import * as lockController from '../controllers/lockController.js';
 import executionService from '../services/executionService.js';
@@ -45,4 +46,11 @@ router.get('/workspaces/:id/environments', authenticateToken, requireWorkspaceMe
   res.json({ success: true, supported, active });
 });
 
+// Flight Recorder routes
+router.get(
+  '/workspaces/:id/flight-recorder',
+  authenticateToken,
+  requireWorkspaceMember('viewer'),
+  getWorkspaceEvents
+);
 export default router;

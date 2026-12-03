@@ -8,7 +8,7 @@ import {
   Lock, Unlock, Hand, HelpCircle, Bell, Radio, GraduationCap,
   Eye, Send, EyeOff, Briefcase, Trophy, Edit3,
   Maximize2, Minimize2, ChevronUp, ChevronDown, GitPullRequest, Crown,
-  Cpu, GitBranch, FolderOpen, ChevronRight, Globe
+  Cpu, GitBranch, FolderOpen, ChevronRight, Globe, Activity
 } from 'lucide-react';
 import { io, type Socket } from 'socket.io-client';
 import type { Workspace, FileItem, WorkspaceRole, SessionRole, WorkspaceType, StudentAccessLevel, LineComment } from '../../types';
@@ -19,6 +19,8 @@ import { useVoiceCall } from '../../hooks/useVoiceCall';
 import { MembersPanel } from './MembersPanel';
 import { ProjectManagementHub, type ProjectManagementTab } from './ProjectManagementHub';
 import { SourceControlPanel } from './SourceControlPanel';
+import { FlightRecorderPanel } from './FlightRecorderPanel';
+import { ObservabilityPanel } from './ObservabilityPanel';
 import { LineCommentThread } from './LineCommentThread';
 import { RemoteCursorsOverlay, type RemoteCursorData } from './RemoteCursorsOverlay';
 import { IntelligentWhiteboard } from '../whiteboard/IntelligentWhiteboard';
@@ -142,6 +144,8 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
   // Collab state
   const [showMembersPanel, setShowMembersPanel] = useState(false);
   const [showSourceControl, setShowSourceControl] = useState(false);
+  const [showFlightRecorder, setShowFlightRecorder] = useState(false);
+  const [showObservability, setShowObservability] = useState(false);
   const [activeUsers, setActiveUsers] = useState<Array<{ socketId: string, username: string }>>([]);
   const [remoteCursors, setRemoteCursors] = useState<Record<string, RemoteCursorData>>({});
   const [localCursor, setLocalCursor] = useState<{ line: number; col: number } | null>(null);
@@ -250,6 +254,12 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
   const [studentAccess, setStudentAccess] = useState<StudentAccessLevel>(workspace.studentAccess || 'editor');
 
   const workspaceType = (workspace.type || 'educational') as WorkspaceType;
+  useEffect(() => {
+  if (workspaceType !== 'professional') {
+    setShowFlightRecorder(false);
+    setShowObservability(false);
+  }
+}, [workspaceType]);
 
   const isTeacher = currentRole === 'teacher' || sessionRole === 'teacher' || currentRole === 'owner' || currentRole === 'admin';
   const isStudent = currentRole === 'student' || (!isTeacher && sessionRole === 'student');
@@ -2778,6 +2788,68 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
                 </span>
               </div>
             </button>
+	{workspaceType === 'professional' && (
+           <>
+	    {/* Flight Recorder Button */}
+<button
+  onClick={() => setShowFlightRecorder(v => {
+    const n = !v;
+    if (n) {
+      setShowMembersPanel(false);
+      setShowSourceControl(false);
+      setShowChat(false);
+    }
+    return n;
+  })}
+  className="flex items-center justify-between w-full px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors hover:bg-[var(--surface)]"
+  style={{
+    color: showFlightRecorder ? 'var(--accent)' : 'var(--text)',
+    border: 'none',
+    background: showFlightRecorder ? 'var(--surface)' : 'transparent',
+    cursor: 'pointer',
+  }}
+  title="Session Flight Recorder"
+>
+  <div className="flex items-center gap-2">
+    <Activity size={13} className="text-blue-400" />
+    <span>Flight Recorder</span>
+  </div>
+  <span className="text-[10px] font-mono" style={{ color: 'var(--muted)' }}>
+    REC
+  </span>
+</button>
+
+{/* Observability Button */}
+<button
+  onClick={() => setShowObservability(v => {
+    const n = !v;
+    if (n) {
+      setShowFlightRecorder(false);
+      setShowMembersPanel(false);
+      setShowSourceControl(false);
+      setShowChat(false);
+    }
+    return n;
+  })}
+  className="flex items-center justify-between w-full px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors hover:bg-[var(--surface)]"
+  style={{
+    color: showObservability ? 'var(--accent)' : 'var(--text)',
+    border: 'none',
+    background: showObservability ? 'var(--surface)' : 'transparent',
+    cursor: 'pointer',
+  }}
+  title="In-IDE Observability"
+>
+  <div className="flex items-center gap-2">
+    <Activity size={13} style={{ color: 'var(--accent)' }} />
+    <span>Observability</span>
+  </div>
+  <span className="text-[10px] font-mono" style={{ color: 'var(--muted)' }}>
+    LIVE
+  </span>
+</button>
+  </>
+)}
 
             {/* Environment Manager Button */}
             <button
@@ -3558,6 +3630,24 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
           currentUserId={user?.id}
           onOpenFile={(filePath) => openFileByPath(filePath)}
           onClose={() => setShowSourceControl(false)}
+        />
+      )}
+
+      {/* Flight Recorder Panel Overlay */}
+      {workspaceType === 'professional' && showFlightRecorder && (
+        <FlightRecorderPanel
+          workspaceId={workspace.id}
+          token={token}
+          onClose={() => setShowFlightRecorder(false)}
+        />
+      )}
+
+      {/* In-IDE Observability Panel */}
+      {workspaceType === 'professional' && showObservability && (
+        <ObservabilityPanel
+          workspaceId={workspace.id}
+          token={token}
+          onClose={() => setShowObservability(false)}
         />
       )}
 
