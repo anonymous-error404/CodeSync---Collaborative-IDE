@@ -4,7 +4,6 @@ import {
   ChevronLeft,
   Target,
   CheckCircle2,
-  GitPullRequest,
   Terminal,
   Zap,
   Database,
@@ -14,6 +13,8 @@ import {
   Sparkles,
   PanelLeftClose,
   PanelLeftOpen,
+  MapPin,
+  ShieldCheck,
 } from 'lucide-react';
 import type { Socket } from 'socket.io-client';
 import type {
@@ -24,11 +25,17 @@ import type {
 } from '../../types';
 import { KanbanSprintHub } from '../kanban/KanbanSprintHub';
 import { ProfessionalPanel } from './ProfessionalPanel';
+import { ReviewHub, type ReviewHubCollaborator } from '../review/ReviewHub';
+import { GoldenPathHub } from '../goldenpath/GoldenPathHub';
+import { CredentialBrokerHub } from '../credentials/CredentialBrokerHub';
 
 export type ProjectManagementTab =
   | 'sprint'
   | 'tasks'
   | 'reviews'
+  | 'review'
+  | 'goldenpath'
+  | 'credentials'
   | 'gateway'
   | 'warmpool'
   | 'database'
@@ -39,9 +46,14 @@ interface Props {
   workspaceType: 'professional' | 'competitive' | 'educational';
   myRole: WorkspaceRole;
   currentUserId: number;
+  currentUsername?: string;
   token: string | null;
   socket?: Socket | null;
   activeFilePath?: string | null;
+  previewPort?: number | null;
+  onPortChange?: (port: number) => void;
+  onLaunchDevServer?: () => void;
+  collaborators?: ReviewHubCollaborator[];
   initialTab?: ProjectManagementTab;
   openReviewsCount?: number;
   onOpenFile: (filePath: string) => void;
@@ -59,9 +71,14 @@ export function ProjectManagementHub({
   workspaceType,
   myRole,
   currentUserId,
+  currentUsername,
   token,
   socket,
   activeFilePath,
+  previewPort = null,
+  onPortChange,
+  onLaunchDevServer,
+  collaborators = [],
   initialTab = 'sprint',
   openReviewsCount = 0,
   onOpenFile,
@@ -74,6 +91,10 @@ export function ProjectManagementHub({
 }: Props) {
   const [activeTab, setActiveTab] = useState<ProjectManagementTab>(initialTab);
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(true);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
 
   // Keyboard shortcuts: Escape to close, Ctrl+B / Cmd+B to toggle sidebar
   useEffect(() => {
@@ -211,24 +232,63 @@ export function ProjectManagementHub({
                     </button>
 
                     <button
-                      onClick={() => setActiveTab('reviews')}
+                      onClick={() => setActiveTab('review')}
                       className={`w-full text-left px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition-all cursor-pointer ${
-                        activeTab === 'reviews'
+                        activeTab === 'review' || activeTab === 'reviews'
                           ? 'bg-purple-600/20 text-purple-400 border border-purple-500/40 shadow-sm'
                           : 'text-gray-300 hover:bg-white/5 hover:text-white border border-transparent'
                       }`}
                     >
-                      <GitPullRequest size={15} className={activeTab === 'reviews' ? 'text-purple-400' : 'text-gray-400'} />
+                      <MapPin size={15} className={activeTab === 'review' || activeTab === 'reviews' ? 'text-purple-400' : 'text-gray-400'} />
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between">
-                          <span className="truncate font-semibold">Code Reviews</span>
+                          <span className="truncate font-semibold">Review Hub</span>
                           {openReviewsCount > 0 && (
                             <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-amber-500 text-black">
                               {openReviewsCount}
                             </span>
                           )}
                         </div>
-                        <div className="text-[10px] text-gray-400 truncate">Peer reviews & approvals</div>
+                        <div className="text-[10px] text-gray-400 truncate">Code reviews, PRs &amp; QA pins</div>
+                      </div>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Platform & Zero-Trust Security */}
+                <div>
+                  <div className="px-2.5 pb-2 text-[10px] font-bold uppercase tracking-wider text-gray-400 flex items-center justify-between">
+                    <span>Platform &amp; Security</span>
+                    <ShieldCheck size={11} className="text-emerald-400" />
+                  </div>
+                  <div className="space-y-1">
+                    <button
+                      onClick={() => setActiveTab('goldenpath')}
+                      className={`w-full text-left px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition-all cursor-pointer ${
+                        activeTab === 'goldenpath'
+                          ? 'bg-blue-600/20 text-blue-400 border border-blue-500/40 shadow-sm'
+                          : 'text-gray-300 hover:bg-white/5 hover:text-white border border-transparent'
+                      }`}
+                    >
+                      <Sparkles size={15} className={activeTab === 'goldenpath' ? 'text-blue-400' : 'text-gray-400'} />
+                      <div className="flex-1 min-w-0">
+                        <div className="truncate font-semibold">Golden Paths</div>
+                        <div className="text-[10px] text-gray-400 truncate">Service blueprints &amp; IDP</div>
+                      </div>
+                    </button>
+
+                    <button
+                      onClick={() => setActiveTab('credentials')}
+                      className={`w-full text-left px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition-all cursor-pointer ${
+                        activeTab === 'credentials'
+                          ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-500/40 shadow-sm'
+                          : 'text-gray-300 hover:bg-white/5 hover:text-white border border-transparent'
+                      }`}
+                    >
+                      <ShieldCheck size={15} className={activeTab === 'credentials' ? 'text-emerald-400' : 'text-gray-400'} />
+                      <div className="flex-1 min-w-0">
+                        <div className="truncate font-semibold">Cred Vault</div>
+                        <div className="text-[10px] text-gray-400 truncate">Ephemeral secrets &amp; scan</div>
                       </div>
                     </button>
                   </div>
@@ -336,6 +396,35 @@ export function ProjectManagementHub({
               onClose={onClose}
               embedded={true}
             />
+          ) : activeTab === 'review' || activeTab === 'reviews' ? (
+            <ReviewHub
+              workspaceId={workspace.id}
+              previewPort={previewPort}
+              onPortChange={onPortChange}
+              onOpenInIDE={(filePath) => {
+                onOpenFile(filePath);
+                onClose();
+              }}
+              onLaunchDevServer={() => {
+                onClose();
+                onLaunchDevServer?.();
+              }}
+              openReviewsCount={openReviewsCount}
+              currentUsername={currentUsername}
+              currentUserRole={myRole}
+              collaborators={collaborators}
+              initialSection={activeTab === 'reviews' ? 'code_reviews' : 'visual'}
+              myRole={myRole}
+              currentUserId={currentUserId}
+              token={token}
+              activeFilePath={activeFilePath}
+              onReviewCreated={onReviewCreated}
+              onReviewUpdated={onReviewUpdated}
+            />
+          ) : activeTab === 'goldenpath' ? (
+            <GoldenPathHub workspaceId={workspace.id} />
+          ) : activeTab === 'credentials' ? (
+            <CredentialBrokerHub workspaceId={workspace.id} />
           ) : (
             <ProfessionalPanel
               workspaceId={workspace.id}

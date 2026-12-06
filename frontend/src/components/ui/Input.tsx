@@ -55,7 +55,7 @@ export function Input({
           onFocus={e => {
             if (!error) {
               e.currentTarget.style.border = '1.5px solid var(--accent)';
-              e.currentTarget.style.boxShadow = '0 0 0 3px rgba(232,66,12,0.10)';
+              e.currentTarget.style.boxShadow = '0 0 0 3px rgba(47,129,247,0.14)';
             }
           }}
           onBlur={e => {

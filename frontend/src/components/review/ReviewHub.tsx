@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Globe,
   Server,
@@ -15,10 +15,10 @@ import {
   Split,
   ShieldCheck,
   Users,
-  GitBranch,
   GitPullRequest,
   X,
   Maximize2,
+  Menu,
 } from 'lucide-react';
 import type {
   PreviewEnvironment,
@@ -26,8 +26,11 @@ import type {
   ReviewMemo,
   PreviewEnvironmentType,
   AnnotationType,
+  WorkspaceRole,
+  CodeReview,
 } from '../../types';
 import { reviewApi } from '../../services/reviewApi';
+import { ProfessionalPanel } from '../ide/ProfessionalPanel';
 import { TechnicalAnnotationPanel } from './TechnicalAnnotationPanel';
 import { ReviewMemoModal } from './ReviewMemoModal';
 import { EnvironmentComparisonModal } from './EnvironmentComparisonModal';
@@ -55,26 +58,38 @@ interface Props {
   workspaceId: string;
   previewPort: number | null;
   onPortChange?: (port: number) => void;
-  onOpenCodeReviews?: () => void;
   onOpenInIDE?: (filePath: string) => void;
   onLaunchDevServer?: () => void;
   openReviewsCount?: number;
   currentUsername?: string;
   currentUserRole?: string;
   collaborators?: ReviewHubCollaborator[];
+  initialSection?: 'visual' | 'technical' | 'code_reviews';
+  myRole?: WorkspaceRole;
+  currentUserId?: number;
+  token?: string | null;
+  activeFilePath?: string | null;
+  onReviewCreated?: (review: CodeReview) => void;
+  onReviewUpdated?: (review: CodeReview) => void;
 }
 
 export function ReviewHub({
   workspaceId,
   previewPort,
   onPortChange,
-  onOpenCodeReviews,
   onOpenInIDE,
   onLaunchDevServer,
   openReviewsCount,
   currentUsername,
   currentUserRole,
   collaborators = [],
+  initialSection = 'visual',
+  myRole,
+  currentUserId = 0,
+  token = null,
+  activeFilePath,
+  onReviewCreated,
+  onReviewUpdated,
 }: Props) {
   const [previews, setPreviews] = useState<PreviewEnvironment[]>([]);
   const [activePreview, setActivePreview] = useState<PreviewEnvironment | null>(null);
@@ -85,7 +100,77 @@ export function ReviewHub({
   // Interaction State
   const [pinModeActive, setPinModeActive] = useState(false);
   const [viewportMode, setViewportMode] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
-  const [activeSurfaceTab, setActiveSurfaceTab] = useState<'visual' | 'technical'>('visual');
+  const [activeSurfaceTab, setActiveSurfaceTab] = useState<'visual' | 'technical' | 'code_reviews'>(initialSection);
+  const [isSurfaceMenuOpen, setIsSurfaceMenuOpen] = useState(false);
+  const surfaceMenuRef = useRef<HTMLDivElement | null>(null);
+  const surfaceAreaRef = useRef<HTMLDivElement | null>(null);
+  const [pinContextMenu, setPinContextMenu] = useState<{ x: number; y: number } | null>(null);
+  const [pendingDropCoords, setPendingDropCoords] = useState<{ x: number; y: number; nonce: number } | null>(null);
+
+  const supportsVisualPins =
+    activeSurfaceTab === 'visual' &&
+    (!activePreview?.type || activePreview.type === 'web' || activePreview.type === 'mobile' || activePreview.type === 'desktop');
+
+  const isPreviewUiVisible = () =>
+    supportsVisualPins && Boolean(surfaceAreaRef.current?.querySelector('iframe'));
+
+  useEffect(() => {
+    setActiveSurfaceTab(initialSection);
+  }, [initialSection]);
+
+  useEffect(() => {
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (surfaceMenuRef.current && !surfaceMenuRef.current.contains(e.target as Node)) {
+        setIsSurfaceMenuOpen(false);
+      }
+      setPinContextMenu(null);
+    };
+    if (isSurfaceMenuOpen || pinContextMenu) {
+      document.addEventListener('mousedown', handleOutsideClick);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+    };
+  }, [isSurfaceMenuOpen, pinContextMenu]);
+
+  // Listen for right-click events forwarded from proxied preview iframes
+  useEffect(() => {
+    const handleMessage = (e: MessageEvent) => {
+      if (e.data?.type !== 'codesync-preview-contextmenu' || !isPreviewUiVisible()) return;
+      const iframe = surfaceAreaRef.current?.querySelector('iframe');
+      if (!iframe) return;
+      const rect = iframe.getBoundingClientRect();
+      setPinContextMenu({
+        x: rect.left + (Number(e.data.clientX) || 0),
+        y: rect.top + (Number(e.data.clientY) || 0),
+      });
+    };
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, [supportsVisualPins]);
+
+  const handleSurfaceContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isPreviewUiVisible()) return;
+    e.preventDefault();
+    setPinContextMenu({ x: e.clientX, y: e.clientY });
+  };
+
+  const handleTriggerContextPinDrop = () => {
+    if (!pinContextMenu) return;
+    const pinCanvas =
+      (surfaceAreaRef.current?.querySelector('[data-pin-canvas="true"]') as HTMLElement | null) ||
+      surfaceAreaRef.current;
+
+    if (pinCanvas) {
+      const rect = pinCanvas.getBoundingClientRect();
+      const x = Math.max(2, Math.min(98, Math.round(((pinContextMenu.x - rect.left) / Math.max(1, rect.width)) * 100)));
+      const y = Math.max(2, Math.min(98, Math.round(((pinContextMenu.y - rect.top) / Math.max(1, rect.height)) * 100)));
+      setPendingDropCoords({ x, y, nonce: Date.now() });
+    } else {
+      setPinModeActive(true);
+    }
+    setPinContextMenu(null);
+  };
   const [syncNavEnabled, setSyncNavEnabled] = useState(true);
 
   // Inspector Drawer (Flaw 1 resolved: Non-blocking side panel)
@@ -313,7 +398,6 @@ export function ReviewHub({
               >
                 <Icon size={14} />
                 <span>{prev.name}</span>
-                <span className="text-[10px] opacity-75 font-mono">({prev.revisionId})</span>
               </button>
             );
           })}
@@ -408,28 +492,6 @@ export function ReviewHub({
             <span>Test Suite</span>
           </button>
 
-          {/* Integrated Code & PR Reviews */}
-          {onOpenCodeReviews && (
-            <button
-              onClick={onOpenCodeReviews}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer"
-              style={{
-                background: 'var(--surface-2)',
-                borderColor: 'var(--border)',
-                color: 'var(--text)',
-              }}
-              title="Open Code & Pull Request Reviews"
-            >
-              <GitPullRequest size={14} className="text-purple-400" />
-              <span>Code Reviews</span>
-              {(openReviewsCount ?? 0) > 0 && (
-                <span className="flex items-center justify-center px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-amber-500 text-black font-mono">
-                  {openReviewsCount}
-                </span>
-              )}
-            </button>
-          )}
-
           {/* Structured Review Memo */}
           <button
             onClick={() => {
@@ -453,146 +515,29 @@ export function ReviewHub({
         </div>
       </div>
 
-      {/* Revision-Aware Banner (Feature 5.7) */}
-      {activePreview && (
-        <div
-          className="flex items-center justify-between px-4 py-1.5 border-b text-[11px] font-mono shrink-0"
-          style={{
-            background: 'var(--surface-2)',
-            borderColor: 'var(--border)',
-            color: 'var(--text)',
-          }}
-        >
-          <div className="flex items-center gap-2">
-            <GitBranch size={13} style={{ color: 'var(--accent)' }} />
-            <span>Reviewing Immutable Snapshot: <strong>{activePreview.revisionId}</strong></span>
-            <span style={{ color: 'var(--muted)' }}>|</span>
-            <span style={{ color: 'var(--text-secondary)' }}>Target Workspace: {workspaceId}</span>
-            <span style={{ color: 'var(--muted)' }}>|</span>
-            <span style={{ color: 'var(--success)' }}>Environment Ready</span>
-          </div>
-          <button
-            onClick={() => {
-              setInspectorMode('compare');
-              setIsModalView(false);
-            }}
-            className="text-xs underline cursor-pointer"
-            style={{ color: 'var(--accent)' }}
-          >
-            Check for Unreviewed Commits
-          </button>
-        </div>
-      )}
-
-      {/* Surface Sub-Header & Pin Drop Controls */}
-      <div
-        className="flex items-center justify-between px-4 py-2 border-b shrink-0"
-        style={{ background: 'var(--surface-2)', borderColor: 'var(--border)' }}
-      >
-        <div className="flex items-center gap-2">
-          {/* Surface View Switcher */}
-          <div
-            className="flex items-center p-0.5 rounded-xl border"
-            style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
-          >
-            <button
-              onClick={() => setActiveSurfaceTab('visual')}
-              className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer"
-              style={{
-                background: activeSurfaceTab === 'visual' ? 'var(--surface-2)' : 'transparent',
-                color: activeSurfaceTab === 'visual' ? 'var(--text)' : 'var(--muted)',
-              }}
-            >
-              <Globe size={13} />
-              <span>Interactive {activePreview?.type?.toUpperCase() || 'UI'} Surface</span>
-            </button>
-
-            <button
-              onClick={() => setActiveSurfaceTab('technical')}
-              className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer"
-              style={{
-                background: activeSurfaceTab === 'technical' ? 'var(--surface-2)' : 'transparent',
-                color: activeSurfaceTab === 'technical' ? 'var(--text)' : 'var(--muted)',
-              }}
-            >
-              <Server size={13} />
-              <span>Technical Findings</span>
-              <span
-                className="px-1.5 py-0.2 rounded-full text-[10px] font-mono text-white"
-                style={{ background: 'var(--accent)' }}
-              >
-                {annotations.length}
-              </span>
-            </button>
-          </div>
-
-          {/* Figma-Style Pin Mode Button */}
-          {activeSurfaceTab === 'visual' && (activePreview?.type === 'web' || activePreview?.type === 'mobile' || activePreview?.type === 'desktop') && (
-            <button
-              onClick={() => setPinModeActive(!pinModeActive)}
-              className="flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer border"
-              style={{
-                background: pinModeActive ? 'var(--error)' : 'var(--surface)',
-                color: pinModeActive ? '#fff' : 'var(--text)',
-                borderColor: pinModeActive ? 'var(--error)' : 'var(--border)',
-              }}
-            >
-              <MapPin size={13} />
-              <span>{pinModeActive ? 'Drop Pin Active (Click UI)' : 'Drop Figma Pin'}</span>
-            </button>
-          )}
-        </div>
-
-        {/* Viewport Resizer Controls */}
-        {activeSurfaceTab === 'visual' && activePreview?.type === 'web' && (
-          <div className="flex items-center gap-2">
-            <div
-              className="flex items-center p-0.5 rounded-lg border text-xs"
-              style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
-            >
-              <button
-                onClick={() => setViewportMode('desktop')}
-                className="p-1 rounded cursor-pointer"
-                style={{
-                  background: viewportMode === 'desktop' ? 'var(--surface-2)' : 'transparent',
-                  color: viewportMode === 'desktop' ? 'var(--text)' : 'var(--muted)',
-                }}
-                title="Desktop 100% View"
-              >
-                <Monitor size={14} />
-              </button>
-              <button
-                onClick={() => setViewportMode('tablet')}
-                className="p-1 rounded cursor-pointer"
-                style={{
-                  background: viewportMode === 'tablet' ? 'var(--surface-2)' : 'transparent',
-                  color: viewportMode === 'tablet' ? 'var(--text)' : 'var(--muted)',
-                }}
-                title="Tablet 768px View"
-              >
-                <Smartphone size={14} className="rotate-90" />
-              </button>
-              <button
-                onClick={() => setViewportMode('mobile')}
-                className="p-1 rounded cursor-pointer"
-                style={{
-                  background: viewportMode === 'mobile' ? 'var(--surface-2)' : 'transparent',
-                  color: viewportMode === 'mobile' ? 'var(--text)' : 'var(--muted)',
-                }}
-                title="Mobile 375px View"
-              >
-                <Smartphone size={14} />
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
       {/* Main Review Surface Area with Non-blocking Split Inspector Pane (Flaw 1 resolved) */}
       <div className="flex-1 relative overflow-hidden flex flex-row w-full h-full" style={{ background: 'var(--bg)' }}>
         {/* Left: Active Review Surface */}
-        <div className="flex-1 relative overflow-hidden flex flex-col min-w-0 h-full">
-          {loading && previews.length === 0 ? (
+        <div
+          ref={surfaceAreaRef}
+          onContextMenu={handleSurfaceContextMenu}
+          className="flex-1 relative overflow-hidden flex flex-col min-w-0 h-full"
+        >
+          {activeSurfaceTab === 'code_reviews' ? (
+            <ProfessionalPanel
+              workspaceId={workspaceId}
+              myRole={myRole || ((currentUserRole as WorkspaceRole) || 'developer')}
+              currentUserId={currentUserId}
+              token={token}
+              activeFilePath={activeFilePath}
+              onOpenFile={(filePath) => onOpenInIDE?.(filePath)}
+              onClose={() => setActiveSurfaceTab('visual')}
+              onReviewCreated={onReviewCreated}
+              onReviewUpdated={onReviewUpdated}
+              embedded={true}
+              selectedTab="reviews"
+            />
+          ) : loading && previews.length === 0 ? (
             <div className="flex items-center justify-center h-full text-xs" style={{ color: 'var(--muted)' }}>
               Provisioning isolated review environment...
             </div>
@@ -615,11 +560,13 @@ export function ReviewHub({
                       onPortChange={onPortChange}
                       onLaunchDevServer={onLaunchDevServer}
                       viewportMode={viewportMode}
+                      onViewportModeChange={setViewportMode}
                       pinModeActive={pinModeActive}
                       annotations={annotations}
                       onAddPin={handleAddPin}
                       onUpdateAnnotation={handleUpdateAnnotation}
                       onAddReply={handleAddReply}
+                      pendingDropCoords={pendingDropCoords}
                     />
                   );
                 case 'backend':
@@ -639,6 +586,7 @@ export function ReviewHub({
                       onAddPin={handleAddPin}
                       onUpdateAnnotation={handleUpdateAnnotation}
                       onAddReply={handleAddReply}
+                      pendingDropCoords={pendingDropCoords}
                     />
                   );
                 case 'desktop':
@@ -650,6 +598,7 @@ export function ReviewHub({
                       onAddPin={handleAddPin}
                       onUpdateAnnotation={handleUpdateAnnotation}
                       onAddReply={handleAddReply}
+                      pendingDropCoords={pendingDropCoords}
                     />
                   );
                 case 'database':
@@ -695,15 +644,42 @@ export function ReviewHub({
                       onPortChange={onPortChange}
                       onLaunchDevServer={onLaunchDevServer}
                       viewportMode={viewportMode}
+                      onViewportModeChange={setViewportMode}
                       pinModeActive={pinModeActive}
                       annotations={annotations}
                       onAddPin={handleAddPin}
                       onUpdateAnnotation={handleUpdateAnnotation}
                       onAddReply={handleAddReply}
+                      pendingDropCoords={pendingDropCoords}
                     />
                   );
               }
             })()
+          )}
+
+          {/* Right-Click Context Menu for Dropping Figma Pins */}
+          {pinContextMenu && (
+            <div
+              onMouseDown={(e) => e.stopPropagation()}
+              className="fixed z-50 min-w-[175px] rounded-xl border p-1 shadow-2xl animate-fade-in"
+              style={{
+                top: Math.min(pinContextMenu.y, window.innerHeight - 60),
+                left: Math.min(pinContextMenu.x, window.innerWidth - 190),
+                background: 'var(--surface)',
+                borderColor: 'var(--border)',
+                boxShadow: 'var(--shadow-lg)',
+              }}
+            >
+              <button
+                type="button"
+                onClick={handleTriggerContextPinDrop}
+                className="flex items-center gap-2 w-full px-3 py-2 rounded-lg text-xs font-semibold hover:bg-[var(--accent-subtle)] transition-colors cursor-pointer text-left"
+                style={{ color: 'var(--text)' }}
+              >
+                <MapPin size={14} style={{ color: 'var(--accent)' }} />
+                <span>Drop Figma Pin</span>
+              </button>
+            </div>
           )}
         </div>
 
@@ -717,34 +693,10 @@ export function ReviewHub({
               className="flex items-center justify-between px-4 py-2 border-b shrink-0"
               style={{ background: 'var(--surface-2)', borderColor: 'var(--border)' }}
             >
-              <div className="flex items-center gap-1.5">
-                <button
-                  onClick={() => setInspectorMode('tests')}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                    inspectorMode === 'tests' ? 'btn-physical-primary' : 'btn-physical-surface'
-                  }`}
-                >
-                  <ShieldCheck size={13} />
-                  <span>Test Suite</span>
-                </button>
-                <button
-                  onClick={() => setInspectorMode('compare')}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                    inspectorMode === 'compare' ? 'btn-physical-primary' : 'btn-physical-surface'
-                  }`}
-                >
-                  <Split size={13} />
-                  <span>Compare</span>
-                </button>
-                <button
-                  onClick={() => setInspectorMode('memo')}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                    inspectorMode === 'memo' ? 'btn-physical-primary' : 'btn-physical-surface'
-                  }`}
-                >
-                  <FileText size={13} />
-                  <span>Review Memo</span>
-                </button>
+              <div className="flex items-center gap-2 text-xs font-bold" style={{ color: 'var(--text)' }}>
+                {inspectorMode === 'tests' && <><ShieldCheck size={14} style={{ color: 'var(--accent)' }} /><span>Test Suite</span></>}
+                {inspectorMode === 'compare' && <><Split size={14} style={{ color: 'var(--accent)' }} /><span>Compare Revisions</span></>}
+                {inspectorMode === 'memo' && <><FileText size={14} style={{ color: 'var(--accent)' }} /><span>Review Memo</span></>}
               </div>
 
               <div className="flex items-center gap-1">
@@ -794,6 +746,99 @@ export function ReviewHub({
             </div>
           </div>
         )}
+
+        {/* Bottom-Right Floating Surface Switcher Menu */}
+        <div ref={surfaceMenuRef} className="absolute bottom-4 right-4 z-40 flex flex-col items-end gap-2">
+          {isSurfaceMenuOpen && (
+            <div
+              className="w-60 rounded-xl border p-1.5 shadow-2xl animate-fade-in flex flex-col gap-1"
+              style={{
+                background: 'var(--surface)',
+                borderColor: 'var(--border)',
+                boxShadow: 'var(--shadow-lg)',
+              }}
+            >
+              <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--muted)' }}>
+                Review View
+              </div>
+
+              <button
+                onClick={() => {
+                  setActiveSurfaceTab('visual');
+                  setIsSurfaceMenuOpen(false);
+                }}
+                className="flex items-center justify-between w-full px-2.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer text-left"
+                style={{
+                  background: activeSurfaceTab === 'visual' ? 'var(--accent-subtle)' : 'transparent',
+                  color: activeSurfaceTab === 'visual' ? 'var(--accent)' : 'var(--text)',
+                }}
+              >
+                <span className="flex items-center gap-2">
+                  <Globe size={14} />
+                  <span>Interactive {activePreview?.type?.toUpperCase() || 'UI'} Surface</span>
+                </span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setActiveSurfaceTab('technical');
+                  setIsSurfaceMenuOpen(false);
+                }}
+                className="flex items-center justify-between w-full px-2.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer text-left"
+                style={{
+                  background: activeSurfaceTab === 'technical' ? 'var(--accent-subtle)' : 'transparent',
+                  color: activeSurfaceTab === 'technical' ? 'var(--accent)' : 'var(--text)',
+                }}
+              >
+                <span className="flex items-center gap-2">
+                  <Server size={14} />
+                  <span>Technical Findings</span>
+                </span>
+                <span
+                  className="px-1.5 py-0.2 rounded-full text-[10px] font-mono text-white"
+                  style={{ background: 'var(--accent)' }}
+                >
+                  {annotations.length}
+                </span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setActiveSurfaceTab('code_reviews');
+                  setIsSurfaceMenuOpen(false);
+                }}
+                className="flex items-center justify-between w-full px-2.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer text-left"
+                style={{
+                  background: activeSurfaceTab === 'code_reviews' ? 'var(--accent-subtle)' : 'transparent',
+                  color: activeSurfaceTab === 'code_reviews' ? 'var(--accent)' : 'var(--text)',
+                }}
+              >
+                <span className="flex items-center gap-2">
+                  <GitPullRequest size={14} className="text-purple-400" />
+                  <span>Code Reviews</span>
+                </span>
+                {(openReviewsCount ?? 0) > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-amber-500 text-black font-mono">
+                    {openReviewsCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          )}
+
+          <button
+            onClick={() => setIsSurfaceMenuOpen((v) => !v)}
+            className="relative flex items-center justify-center w-10 h-10 rounded-full shadow-lg border transition-all cursor-pointer btn-physical-primary"
+            title="Switch Review View (Interactive Surface, Technical Findings, Code Reviews)"
+          >
+            {isSurfaceMenuOpen ? <X size={16} /> : <Menu size={16} />}
+            {(openReviewsCount ?? 0) > 0 && !isSurfaceMenuOpen && (
+              <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-amber-500 text-black text-[9px] font-bold flex items-center justify-center font-mono">
+                {openReviewsCount}
+              </span>
+            )}
+          </button>
+        </div>
       </div>
 
       {/* Fullscreen Modals when explicitly requested via expand */}

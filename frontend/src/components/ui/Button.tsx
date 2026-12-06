@@ -34,7 +34,7 @@ export function Button({
       background: 'var(--accent)',
       color: 'var(--accent-fg)',
       borderColor: 'var(--accent)',
-      boxShadow: '0 1px 4px rgba(232,66,12,0.25)',
+      boxShadow: '0 1px 4px rgba(47,129,247,0.25)',
     },
     ghost: {
       background: 'transparent',
@@ -69,7 +69,7 @@ export function Button({
         const btn = e.currentTarget as HTMLButtonElement;
         btn.style.background = hoverBg[variant];
         if (variant === 'primary') {
-          btn.style.boxShadow = '0 2px 8px rgba(232,66,12,0.35)';
+          btn.style.boxShadow = '0 2px 8px rgba(47,129,247,0.35)';
           btn.style.transform = 'translateY(-1px)';
         }
         if (variant === 'ghost' || variant === 'subtle') {

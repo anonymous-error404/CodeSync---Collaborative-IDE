@@ -71,8 +71,8 @@ function TechnicalWireframeIllustration() {
             <stop offset="100%" stopColor="#F4F6F9" />
           </linearGradient>
           <linearGradient id="hubGrad" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor="#E8420C" />
-            <stop offset="100%" stopColor="#C9370A" />
+            <stop offset="0%" stopColor="#2F81F7" />
+            <stop offset="100%" stopColor="#1F6FEB" />
           </linearGradient>
         </defs>
 
@@ -80,9 +80,8 @@ function TechnicalWireframeIllustration() {
         <rect width="540" height="330" fill="url(#techGrid)" rx="14" />
 
         {/* ── 1. LEFT MATRIX (Runtimes & Containers) ── */}
-        {/* Top Header Card (Vibrant Orange Red - like "Plans" in reference image) */}
         <g transform="translate(18, 30)">
-          <rect width="84" height="24" rx="4" fill="#E8420C" stroke="#BA3307" strokeWidth="1" />
+          <rect width="84" height="24" rx="4" fill="#2F81F7" stroke="#1F6FEB" strokeWidth="1" />
           <text x="42" y="15" fill="#FFFFFF" fontSize="9" fontWeight="700" fontFamily="Inter, sans-serif" textAnchor="middle" letterSpacing="0.04em">RUNTIMES</text>
         </g>
         {/* White Matrix Nodes */}
@@ -100,9 +99,8 @@ function TechnicalWireframeIllustration() {
         </g>
 
         {/* ── 2. MIDDLE MATRIX (Collaboration Modes) ── */}
-        {/* Top Header Card (Vibrant Orange Red - like "Currencies" in reference image) */}
         <g transform="translate(126, 30)">
-          <rect width="88" height="24" rx="4" fill="#E8420C" stroke="#BA3307" strokeWidth="1" />
+          <rect width="88" height="24" rx="4" fill="#2F81F7" stroke="#1F6FEB" strokeWidth="1" />
           <text x="44" y="15" fill="#FFFFFF" fontSize="9" fontWeight="700" fontFamily="Inter, sans-serif" textAnchor="middle" letterSpacing="0.04em">PROTOCOLS</text>
         </g>
         <g transform="translate(126, 66)">
@@ -129,23 +127,23 @@ function TechnicalWireframeIllustration() {
           <line x1="102" y1="141" x2="126" y2="141" />
         </g>
 
-        {/* ── 3. CENTRAL RED HUB TILE (Matches the red square logo tile in reference image) ── */}
+        {/* ── 3. CENTRAL BLUE HUB TILE ── */}
         <g transform="translate(242, 70)">
           {/* Connector path from Protocols matrix to Hub */}
           <path d="M -28 9 H -10 V 26 H 0" fill="none" stroke="#C2CBD6" strokeWidth="1" />
           {/* Hub Card */}
-          <rect width="52" height="52" rx="10" fill="url(#hubGrad)" stroke="#BA3307" strokeWidth="1.2" />
+          <rect width="52" height="52" rx="10" fill="url(#hubGrad)" stroke="#1F6FEB" strokeWidth="1.2" />
           {/* White stylized CodeSync symbol */}
           <path d="M 26 15 L 26 37 M 15 26 L 37 26 M 18 18 L 34 34 M 34 18 L 18 34" stroke="#FFFFFF" strokeWidth="2.5" strokeLinecap="round" opacity="0.9" />
           <circle cx="26" cy="26" r="4" fill="#FFFFFF" />
           {/* Anchor dot on right edge connecting outward */}
-          <circle cx="52" cy="26" r="4.5" fill="#E8420C" stroke="#FFFFFF" strokeWidth="1.5" />
+          <circle cx="52" cy="26" r="4.5" fill="#2F81F7" stroke="#FFFFFF" strokeWidth="1.5" />
         </g>
 
         {/* ── 4. SKEUOMORPHIC STACKED EDITOR & TERMINAL CARDS (Right side of image) ── */}
         {/* Connecting line from Hub to Editor Card */}
         <path d="M 298 96 H 325 C 335 96 340 102 340 110 V 120" fill="none" stroke="#C2CBD6" strokeWidth="1" />
-        <circle cx="340" cy="120" r="4" fill="#E8420C" stroke="#FFFFFF" strokeWidth="1.5" />
+        <circle cx="340" cy="120" r="4" fill="#2F81F7" stroke="#FFFFFF" strokeWidth="1.5" />
 
         {/* Cascading Card 1 (Back Layer - Terminal Node) */}
         <g transform="translate(355, 34)">
@@ -168,21 +166,21 @@ function TechnicalWireframeIllustration() {
           <path d="M 0 8 C 0 3.5 3.5 0 8 0 H 172 C 176.5 0 180 3.5 180 8 V 26 H 0 Z" fill="#EDF1F5" stroke="#D1D8E2" strokeWidth="1" />
           <text x="14" y="17" fill="#191E28" fontSize="10" fontWeight="700" fontFamily="Inter, sans-serif">workspace.ts</text>
           <text x="100" y="17" fill="#8892A0" fontSize="8" fontFamily="JetBrains Mono, monospace">[Active]</text>
-          {/* Red Anchor Dot on tab edge */}
-          <circle cx="180" cy="13" r="4.5" fill="#E8420C" stroke="#FFFFFF" strokeWidth="1.5" />
+          {/* Anchor Dot on tab edge */}
+          <circle cx="180" cy="13" r="4.5" fill="#2F81F7" stroke="#FFFFFF" strokeWidth="1.5" />
 
           {/* Line art code representation */}
-          <line x1="14" y1="40" x2="55" y2="40" stroke="#E8420C" strokeWidth="2" strokeLinecap="round" />
+          <line x1="14" y1="40" x2="55" y2="40" stroke="#2F81F7" strokeWidth="2" strokeLinecap="round" />
           <line x1="62" y1="40" x2="120" y2="40" stroke="#3B82F6" strokeWidth="2" strokeLinecap="round" />
           <line x1="24" y1="52" x2="150" y2="52" stroke="#94A3B8" strokeWidth="1.5" strokeLinecap="round" />
           <line x1="24" y1="64" x2="105" y2="64" stroke="#94A3B8" strokeWidth="1.5" strokeLinecap="round" />
-          <line x1="24" y1="76" x2="135" y2="76" stroke="#E8420C" strokeWidth="1.5" strokeLinecap="round" opacity="0.8" />
+          <line x1="24" y1="76" x2="135" y2="76" stroke="#2F81F7" strokeWidth="1.5" strokeLinecap="round" opacity="0.8" />
           <line x1="14" y1="88" x2="60" y2="88" stroke="#3B82F6" strokeWidth="2" strokeLinecap="round" />
 
           {/* Simulated remote cursor with badge */}
-          <rect x="136" y="70" width="2" height="12" fill="#E8420C" />
+          <rect x="136" y="70" width="2" height="12" fill="#2F81F7" />
           <g transform="translate(138, 62)">
-            <rect width="32" height="12" rx="3" fill="#E8420C" />
+            <rect width="32" height="12" rx="3" fill="#2F81F7" />
             <text x="16" y="9" fill="#FFFFFF" fontSize="7" fontWeight="700" fontFamily="Inter, sans-serif" textAnchor="middle">ALICE</text>
           </g>
 
@@ -196,19 +194,19 @@ function TechnicalWireframeIllustration() {
         <g transform="translate(355, 230)">
           {/* Outer circle */}
           <circle cx="36" cy="36" r="32" stroke="#D1D8E2" strokeWidth="12" fill="none" />
-          {/* Active orange segment */}
-          <circle cx="36" cy="36" r="32" stroke="#E8420C" strokeWidth="12" strokeDasharray="60 140" strokeLinecap="round" fill="none" transform="rotate(-90 36 36)" />
+          {/* Active blue segment */}
+          <circle cx="36" cy="36" r="32" stroke="#2F81F7" strokeWidth="12" strokeDasharray="60 140" strokeLinecap="round" fill="none" transform="rotate(-90 36 36)" />
           {/* Inner label */}
           <text x="36" y="34" fill="#191E28" fontSize="11" fontWeight="800" fontFamily="JetBrains Mono, monospace" textAnchor="middle">99.9%</text>
           <text x="36" y="45" fill="#8892A0" fontSize="7" fontWeight="600" fontFamily="Inter, sans-serif" textAnchor="middle">SYNC</text>
 
           {/* Connected telemetry cards with anchor dot */}
           <line x1="68" y1="28" x2="90" y2="28" stroke="#C2CBD6" strokeWidth="1" />
-          <circle cx="90" cy="28" r="3.5" fill="#E8420C" stroke="#FFFFFF" strokeWidth="1.2" />
+          <circle cx="90" cy="28" r="3.5" fill="#2F81F7" stroke="#FFFFFF" strokeWidth="1.2" />
 
           <g transform="translate(94, 14)">
             <rect width="65" height="18" rx="4" fill="#FFFFFF" stroke="#D1D8E2" strokeWidth="1" />
-            <text x="8" y="12" fill="#E8420C" fontSize="8" fontWeight="800" fontFamily="Inter, sans-serif">▲ +240 req/s</text>
+            <text x="8" y="12" fill="#2F81F7" fontSize="8" fontWeight="800" fontFamily="Inter, sans-serif">▲ +240 req/s</text>
           </g>
 
           <g transform="translate(94, 38)">
@@ -221,7 +219,7 @@ function TechnicalWireframeIllustration() {
         <g transform="translate(18, 180)">
           {/* Line connecting protocols to bottom service row */}
           <path d="M 50 -28 V 8" stroke="#C2CBD6" strokeWidth="1" fill="none" />
-          <circle cx="50" cy="8" r="3.5" fill="#E8420C" stroke="#FFFFFF" strokeWidth="1.2" />
+          <circle cx="50" cy="8" r="3.5" fill="#2F81F7" stroke="#FFFFFF" strokeWidth="1.2" />
 
           {/* Pills row */}
           <g transform="translate(0, 14)">

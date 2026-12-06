@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   MapPin,
   X,
@@ -16,6 +16,7 @@ interface Props {
   onUpdateAnnotation: (id: string, payload: Partial<PreviewAnnotation>) => void;
   onAddReply: (id: string, comment: string) => void;
   containerRef: React.RefObject<HTMLDivElement | null>;
+  pendingDropCoords?: { x: number; y: number; nonce: number } | null;
 }
 
 export function FigmaPinOverlay({
@@ -25,6 +26,7 @@ export function FigmaPinOverlay({
   onUpdateAnnotation,
   onAddReply,
   containerRef,
+  pendingDropCoords,
 }: Props) {
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
   const [newPinDraft, setNewPinDraft] = useState<{ x: number; y: number } | null>(null);
@@ -34,6 +36,13 @@ export function FigmaPinOverlay({
   const [draftSeverity, setDraftSeverity] = useState('medium');
   const [draftPriority, setDraftPriority] = useState('medium');
   const [replyInput, setReplyInput] = useState('');
+
+  useEffect(() => {
+    if (pendingDropCoords) {
+      setNewPinDraft({ x: pendingDropCoords.x, y: pendingDropCoords.y });
+      setSelectedPinId(null);
+    }
+  }, [pendingDropCoords]);
 
   const selectedPin = annotations.find((a) => a.id === selectedPinId);
 

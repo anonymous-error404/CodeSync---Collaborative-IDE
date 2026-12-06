@@ -588,7 +588,7 @@ export function Dashboard({ onOpen }: Props) {
             className="mb-7 skeuo-card animate-fade-in"
             style={{
               borderColor: 'var(--accent)',
-              boxShadow: '0 4px 20px rgba(232,66,12,0.12)',
+              boxShadow: '0 4px 20px rgba(47,129,247,0.12)',
             }}
           >
             <div className="card-header-tab" style={{ background: 'var(--accent-subtle)', borderColor: 'var(--accent-border)' }}>
@@ -654,7 +654,7 @@ export function Dashboard({ onOpen }: Props) {
             className="mb-7 skeuo-card animate-fade-in"
             style={{
               borderColor: 'var(--accent)',
-              boxShadow: '0 8px 32px rgba(232,66,12,0.15)',
+              boxShadow: '0 8px 32px rgba(47,129,247,0.15)',
             }}
           >
             <div className="card-header-tab" style={{ background: 'var(--accent-subtle)', borderColor: 'var(--accent-border)' }}>

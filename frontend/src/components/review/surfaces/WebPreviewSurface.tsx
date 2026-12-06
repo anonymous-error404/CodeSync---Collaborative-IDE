@@ -18,6 +18,8 @@ import {
   CheckCircle,
   Server,
   Lightbulb,
+  Monitor,
+  Smartphone,
 } from 'lucide-react';
 import { FigmaPinOverlay } from '../FigmaPinOverlay';
 import type { PreviewAnnotation, AnnotationType } from '../../../types';
@@ -28,6 +30,7 @@ interface Props {
   onPortChange?: (port: number) => void;
   onLaunchDevServer?: () => void;
   viewportMode: 'desktop' | 'tablet' | 'mobile';
+  onViewportModeChange?: (mode: 'desktop' | 'tablet' | 'mobile') => void;
   pinModeActive: boolean;
   annotations: PreviewAnnotation[];
   onAddPin: (
@@ -36,6 +39,7 @@ interface Props {
   ) => void;
   onUpdateAnnotation: (id: string, payload: Partial<PreviewAnnotation>) => void;
   onAddReply: (id: string, comment: string) => void;
+  pendingDropCoords?: { x: number; y: number; nonce: number } | null;
 }
 
 export function WebPreviewSurface({
@@ -44,11 +48,13 @@ export function WebPreviewSurface({
   onPortChange,
   onLaunchDevServer,
   viewportMode,
+  onViewportModeChange,
   pinModeActive,
   annotations,
   onAddPin,
   onUpdateAnnotation,
   onAddReply,
+  pendingDropCoords,
 }: Props) {
   const [port, setPort] = useState<number | null>(previewPort ?? null);
   const [isEditingPort, setIsEditingPort] = useState(false);
@@ -199,6 +205,45 @@ export function WebPreviewSurface({
 
         {/* Browser Utilities */}
         <div className="flex items-center gap-1.5" style={{ color: 'var(--muted)' }}>
+          {onViewportModeChange && (
+            <div className="flex items-center border rounded-lg p-0.5 text-[11px]"
+                 style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}>
+              <button
+                onClick={() => onViewportModeChange('desktop')}
+                className="p-1 rounded cursor-pointer"
+                style={{
+                  background: viewportMode === 'desktop' ? 'var(--surface-2)' : 'transparent',
+                  color: viewportMode === 'desktop' ? 'var(--text)' : 'var(--muted)',
+                }}
+                title="Desktop 100% View"
+              >
+                <Monitor size={12} />
+              </button>
+              <button
+                onClick={() => onViewportModeChange('tablet')}
+                className="p-1 rounded cursor-pointer"
+                style={{
+                  background: viewportMode === 'tablet' ? 'var(--surface-2)' : 'transparent',
+                  color: viewportMode === 'tablet' ? 'var(--text)' : 'var(--muted)',
+                }}
+                title="Tablet 768px View"
+              >
+                <Smartphone size={12} className="rotate-90" />
+              </button>
+              <button
+                onClick={() => onViewportModeChange('mobile')}
+                className="p-1 rounded cursor-pointer"
+                style={{
+                  background: viewportMode === 'mobile' ? 'var(--surface-2)' : 'transparent',
+                  color: viewportMode === 'mobile' ? 'var(--text)' : 'var(--muted)',
+                }}
+                title="Mobile 375px View"
+              >
+                <Smartphone size={12} />
+              </button>
+            </div>
+          )}
+
           <div className="flex items-center border rounded-lg p-0.5 text-[11px]"
                style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}>
             <button
@@ -256,9 +301,15 @@ export function WebPreviewSurface({
       </div>
 
       {/* Main Viewport Container */}
-      <div className="flex-1 flex items-center justify-center p-3 overflow-hidden" style={{ background: 'var(--bg)' }}>
+      <div
+        ref={!port ? canvasRef : undefined}
+        data-pin-canvas={!port ? 'true' : undefined}
+        className="flex-1 flex items-center justify-center p-3 overflow-hidden relative"
+        style={{ background: 'var(--bg)' }}
+      >
         {!port ? (
-          /* Empty / Waiting state with updated CodeSync UI and original text */
+          <>
+          {/* Empty / Waiting state with updated CodeSync UI and original text */}
           <div className="max-w-md p-7 text-center select-text skeuo-card m-4">
             <div
               className="w-13 h-13 rounded-xl flex items-center justify-center mx-auto mb-4 border"
@@ -270,18 +321,7 @@ export function WebPreviewSurface({
               No running server detected
             </h2>
             <p className="text-xs text-[var(--muted)] leading-relaxed mb-2">
-              Start your application in the terminal (e.g.{' '}
-              <code className="text-[var(--accent)] font-mono font-bold bg-[var(--accent-subtle)] px-1.5 py-0.5 rounded border border-[var(--accent-border)]">
-                npm run dev
-              </code>{' '}
-              or{' '}
-              <code className="text-[var(--accent)] font-mono font-bold bg-[var(--accent-subtle)] px-1.5 py-0.5 rounded border border-[var(--accent-border)]">
-                node index.js
-              </code>
-              ).
-            </p>
-            <p className="text-xs text-[var(--muted)] leading-relaxed mb-4">
-              CodeSync will automatically detect the port and display your web app here.
+              Start your application in the terminal. CodeSync will automatically detect the port and display your web app here.
             </p>
 
             <div
@@ -327,9 +367,21 @@ export function WebPreviewSurface({
               </div>
             </div>
           </div>
+
+          <FigmaPinOverlay
+            annotations={annotations.filter((a) => a.surface === 'web' || a.surface === 'mobile')}
+            pinModeActive={pinModeActive}
+            onAddPin={onAddPin}
+            onUpdateAnnotation={onUpdateAnnotation}
+            onAddReply={onAddReply}
+            containerRef={canvasRef}
+            pendingDropCoords={pendingDropCoords}
+          />
+          </>
         ) : (
           <div
             ref={canvasRef}
+            data-pin-canvas="true"
             className="relative h-full transition-all duration-300 rounded-xl overflow-hidden shadow-2xl border flex flex-col bg-white"
             style={{
               borderColor: 'var(--border)',
@@ -354,6 +406,7 @@ export function WebPreviewSurface({
               onUpdateAnnotation={onUpdateAnnotation}
               onAddReply={onAddReply}
               containerRef={canvasRef}
+              pendingDropCoords={pendingDropCoords}
             />
           </div>
         )}

@@ -8,7 +8,7 @@ import {
   Lock, Unlock, Hand, HelpCircle, Bell, Radio, GraduationCap,
   Eye, Send, EyeOff, Briefcase, Trophy,
   Maximize2, Minimize2, ChevronUp, ChevronDown, GitPullRequest,
-  Cpu, GitBranch, FolderOpen, ChevronRight, Globe, Activity, MapPin, ShieldCheck, Sparkles, Split
+  Cpu, GitBranch, FolderOpen, ChevronRight, Globe, Activity, ShieldCheck, Split
 } from 'lucide-react';
 import { io, type Socket } from 'socket.io-client';
 import type { Workspace, FileItem, WorkspaceRole, SessionRole, WorkspaceType, StudentAccessLevel, LineComment } from '../../types';
@@ -33,18 +33,6 @@ import logoImg from '../../assets/logo.png';
 
 const IntelligentWhiteboard = lazy(() =>
   import('../whiteboard/IntelligentWhiteboard').then(m => ({ default: m.IntelligentWhiteboard }))
-);
-const ReviewHub = lazy(() =>
-  import('../review/ReviewHub').then(m => ({ default: m.ReviewHub }))
-);
-const CredentialBrokerHub = lazy(() =>
-  import('../credentials/CredentialBrokerHub').then(m => ({ default: m.CredentialBrokerHub }))
-);
-const GoldenPathHub = lazy(() =>
-  import('../goldenpath/GoldenPathHub').then(m => ({ default: m.GoldenPathHub }))
-);
-const KanbanSprintHub = lazy(() =>
-  import('../kanban/KanbanSprintHub').then(m => ({ default: m.KanbanSprintHub }))
 );
 const CompetitiveRunnerPanel = lazy(() =>
   import('./CompetitiveRunnerPanel').then(m => ({ default: m.CompetitiveRunnerPanel }))
@@ -103,7 +91,7 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
   }), [token]);
 
   // ── State ──────────────────────────────────────────────────────────────────
-  const [activeView, setActiveView] = useState<'editor' | 'whiteboard' | 'preview' | 'review' | 'credentials' | 'goldenpath' | 'sprint'>('editor');
+  const [activeView, setActiveView] = useState<'editor' | 'whiteboard' | 'preview'>('editor');
   const [previewPort, setPreviewPort] = useState<number | null>(null);
   const [showSplitPreview, setShowSplitPreview] = useState<boolean>(false);
   const [splitPreviewWidth, setSplitPreviewWidth] = useState<number>(() =>
@@ -259,22 +247,6 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
   const [showProjectManagement, setShowProjectManagement] = useState(false);
   const [projectManagementInitialTab, setProjectManagementInitialTab] = useState<ProjectManagementTab>('sprint');
   const [showProfessionalPanel, setShowProfessionalPanel] = useState(false);
-  const [isNavTreeExpanded, setIsNavTreeExpanded] = useState(false);
-  const navTreeRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    const handleOutsideClick = (e: MouseEvent) => {
-      if (navTreeRef.current && !navTreeRef.current.contains(e.target as Node)) {
-        setIsNavTreeExpanded(false);
-      }
-    };
-    if (isNavTreeExpanded) {
-      document.addEventListener('mousedown', handleOutsideClick);
-    }
-    return () => {
-      document.removeEventListener('mousedown', handleOutsideClick);
-    };
-  }, [isNavTreeExpanded]);
   const [activeMemberFiles, setActiveMemberFiles] = useState<Record<number, string>>({});
   const [openReviewsCount, setOpenReviewsCount] = useState<number>(0);
   const [projectToast, setProjectToast] = useState<string | null>(null);
@@ -2168,213 +2140,64 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
           </div>
         </div>
 
-        {/* Center Section: Animated Sliding Nav Tree (Shifted margins to prevent anchor overlap) */}
-        <div className="flex items-center justify-center min-w-0 mx-3 sm:mx-6 shrink" ref={navTreeRef}>
-          {/* Animated Sliding Tree Navigation */}
+        {/* Center Section: Core Workspace View Switcher (Editor / Whiteboard / Web Preview) */}
+        <div className="flex items-center justify-center min-w-0 mx-3 sm:mx-6 shrink">
           <div
-            className="h-9 flex items-center px-1 rounded-xl border transition-all duration-500 ease-out flex-nowrap shrink-0 overflow-hidden"
+            className="h-9 flex items-center gap-1 px-1 rounded-xl border flex-nowrap shrink-0"
             style={{
               background: 'var(--surface-2)',
-              borderColor: isNavTreeExpanded ? 'var(--accent)' : 'var(--border)',
-              boxShadow: isNavTreeExpanded ? '0 0 0 1px var(--accent-subtle)' : 'var(--inset-shadow)',
+              borderColor: 'var(--border)',
+              boxShadow: 'var(--inset-shadow)',
             }}
           >
-            {/* Collapsed Super Option / Root Pill */}
+            {/* 1. Code Editor */}
             <button
-              onClick={() => setIsNavTreeExpanded(v => !v)}
-              className="h-7 flex items-center gap-1.5 px-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer hover:bg-[var(--surface)] shrink-0 whitespace-nowrap"
+              onClick={() => setActiveView('editor')}
+              className="h-7 flex items-center gap-1.5 px-2.5 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap shrink-0"
               style={{
-                background: isNavTreeExpanded ? 'var(--surface)' : 'transparent',
-                color: 'var(--text)',
+                background: activeView === 'editor' ? 'var(--surface)' : 'transparent',
+                color: activeView === 'editor' ? 'var(--accent)' : 'var(--text)',
+                border: activeView === 'editor' ? '1px solid var(--border)' : '1px solid transparent',
+                boxShadow: activeView === 'editor' ? 'var(--shadow-sm)' : 'none',
               }}
-              title={isNavTreeExpanded ? 'Collapse Navigation Tree' : 'Expand Navigation Tree (7 tools)'}
             >
-              <div className="flex items-center gap-1.5 shrink-0">
-                {activeView === 'editor' && <Code2 size={13} style={{ color: 'var(--accent)' }} />}
-                {activeView === 'whiteboard' && <Layers size={13} style={{ color: 'var(--accent)' }} />}
-                {activeView === 'preview' && <Globe size={13} style={{ color: 'var(--accent)' }} />}
-                {activeView === 'review' && <MapPin size={13} className="text-red-400" />}
-                {activeView === 'sprint' && <Briefcase size={13} className="text-blue-400" />}
-                {activeView === 'goldenpath' && <Sparkles size={13} className="text-purple-400" />}
-                {activeView === 'credentials' && <ShieldCheck size={13} className="text-emerald-400" />}
-
-                <span className="font-semibold text-xs whitespace-nowrap">
-                  {activeView === 'editor'
-                    ? 'Code Editor'
-                    : activeView === 'whiteboard'
-                    ? 'Whiteboard'
-                    : activeView === 'preview'
-                    ? 'Web Preview'
-                    : activeView === 'review'
-                    ? 'Review Hub'
-                    : activeView === 'sprint'
-                    ? 'Sprint Hub'
-                    : activeView === 'goldenpath'
-                    ? 'Golden Paths'
-                    : 'Cred Vault'}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-1 ml-1 shrink-0">
-                <span
-                  className="text-[9px] px-1.5 py-0.2 rounded font-mono font-bold"
-                  style={{
-                    background: isNavTreeExpanded ? 'var(--accent-subtle)' : 'var(--surface)',
-                    color: isNavTreeExpanded ? 'var(--accent)' : 'var(--muted)',
-                  }}
-                >
-                  7
-                </span>
-                <ChevronRight
-                  size={12}
-                  className="transition-transform duration-500 ease-out"
-                  style={{
-                    transform: isNavTreeExpanded ? 'rotate(90deg)' : 'rotate(0deg)',
-                    color: 'var(--muted)',
-                  }}
-                />
-              </div>
+              <Code2 size={13} />
+              <span>Code Editor</span>
             </button>
 
-            {/* Sliding Tree Drawer — slower, smoother animated horizontal slide */}
-            <div
-              className="flex items-center overflow-hidden flex-nowrap shrink-0 h-7"
+            {/* 2. Whiteboard */}
+            <button
+              onClick={() => setActiveView('whiteboard')}
+              className="h-7 flex items-center gap-1.5 px-2.5 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap shrink-0"
               style={{
-                maxWidth: isNavTreeExpanded ? '800px' : '0px',
-                opacity: isNavTreeExpanded ? 1 : 0,
-                pointerEvents: isNavTreeExpanded ? 'auto' : 'none',
-                transition: 'max-width 0.6s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.45s ease-in-out',
+                background: activeView === 'whiteboard' ? 'var(--surface)' : 'transparent',
+                color: activeView === 'whiteboard' ? 'var(--accent)' : 'var(--text)',
+                border: activeView === 'whiteboard' ? '1px solid var(--border)' : '1px solid transparent',
+                boxShadow: activeView === 'whiteboard' ? 'var(--shadow-sm)' : 'none',
               }}
             >
-              <div className="flex items-center gap-1 pl-1.5 border-l ml-1 flex-nowrap shrink-0 h-7" style={{ borderColor: 'var(--border)' }}>
-                {/* 1. Code Editor */}
-                <button
-                  onClick={() => {
-                    setActiveView('editor');
-                    setIsNavTreeExpanded(false);
-                  }}
-                  className="h-7 flex items-center gap-1.5 px-2 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap shrink-0"
-                  style={{
-                    background: activeView === 'editor' ? 'var(--surface)' : 'transparent',
-                    color: activeView === 'editor' ? 'var(--accent)' : 'var(--text)',
-                    border: activeView === 'editor' ? '1px solid var(--border)' : '1px solid transparent',
-                  }}
-                >
-                  <Code2 size={12} />
-                  <span>Code Editor</span>
-                </button>
+              <Layers size={13} />
+              <span>Whiteboard</span>
+            </button>
 
-                {/* 2. Whiteboard */}
-                <button
-                  onClick={() => {
-                    setActiveView('whiteboard');
-                    setIsNavTreeExpanded(false);
-                  }}
-                  className="h-7 flex items-center gap-1.5 px-2 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap shrink-0"
-                  style={{
-                    background: activeView === 'whiteboard' ? 'var(--surface)' : 'transparent',
-                    color: activeView === 'whiteboard' ? 'var(--accent)' : 'var(--text)',
-                    border: activeView === 'whiteboard' ? '1px solid var(--border)' : '1px solid transparent',
-                  }}
-                >
-                  <Layers size={12} />
-                  <span>Whiteboard</span>
-                </button>
-
-                {/* 3. Web Preview */}
-                <button
-                  onClick={() => {
-                    setActiveView('preview');
-                    setIsNavTreeExpanded(false);
-                  }}
-                  className="h-7 flex items-center gap-1.5 px-2 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap shrink-0"
-                  style={{
-                    background: activeView === 'preview' ? 'var(--surface)' : 'transparent',
-                    color: activeView === 'preview' ? 'var(--accent)' : 'var(--text)',
-                    border: activeView === 'preview' ? '1px solid var(--border)' : '1px solid transparent',
-                  }}
-                  title="Sandboxed Web Application Preview"
-                >
-                  <Globe size={12} />
-                  <span>Web Preview</span>
-                  {previewPort && (
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse ml-0.5" />
-                  )}
-                </button>
-
-                {/* 4. Review Hub */}
-                <button
-                  onClick={() => {
-                    setActiveView('review');
-                    setIsNavTreeExpanded(false);
-                  }}
-                  className="h-7 flex items-center gap-1.5 px-2 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap shrink-0"
-                  style={{
-                    background: activeView === 'review' ? 'var(--surface)' : 'transparent',
-                    color: activeView === 'review' ? 'var(--accent)' : 'var(--text)',
-                    border: activeView === 'review' ? '1px solid var(--border)' : '1px solid transparent',
-                  }}
-                  title="Universal Review Hub with Figma-Style Pins, QA & PM Previews"
-                >
-                  <MapPin size={12} className="text-red-400" />
-                  <span>Review Hub</span>
-                </button>
-
-                {/* 5. Sprint Hub (opens in window) */}
-                <button
-                  onClick={() => {
-                    setActiveView('sprint');
-                    setIsNavTreeExpanded(false);
-                  }}
-                  className="h-7 flex items-center gap-1.5 px-2 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap shrink-0"
-                  style={{
-                    background: activeView === 'sprint' ? 'var(--surface)' : 'transparent',
-                    color: activeView === 'sprint' ? 'var(--accent)' : 'var(--text)',
-                    border: activeView === 'sprint' ? '1px solid var(--border)' : '1px solid transparent',
-                  }}
-                  title="Kanban Sprint Board & Backlog"
-                >
-                  <Briefcase size={12} className="text-blue-400" />
-                  <span>Sprint Hub</span>
-                </button>
-
-                {/* 6. Golden Paths */}
-                <button
-                  onClick={() => {
-                    setActiveView('goldenpath');
-                    setIsNavTreeExpanded(false);
-                  }}
-                  className="h-7 flex items-center gap-1.5 px-2 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap shrink-0"
-                  style={{
-                    background: activeView === 'goldenpath' ? 'var(--surface)' : 'transparent',
-                    color: activeView === 'goldenpath' ? 'var(--accent)' : 'var(--text)',
-                    border: activeView === 'goldenpath' ? '1px solid var(--border)' : '1px solid transparent',
-                  }}
-                  title="Internal Developer Platform & Golden Path Scaffolding"
-                >
-                  <Sparkles size={12} className="text-purple-400" />
-                  <span>Golden Paths</span>
-                </button>
-
-                {/* 7. Cred Vault */}
-                <button
-                  onClick={() => {
-                    setActiveView('credentials');
-                    setIsNavTreeExpanded(false);
-                  }}
-                  className="h-7 flex items-center gap-1.5 px-2 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap shrink-0"
-                  style={{
-                    background: activeView === 'credentials' ? 'var(--surface)' : 'transparent',
-                    color: activeView === 'credentials' ? 'var(--accent)' : 'var(--text)',
-                    border: activeView === 'credentials' ? '1px solid var(--border)' : '1px solid transparent',
-                  }}
-                  title="Zero-Trust Ephemeral Credential Broker & Secret Scanner"
-                >
-                  <ShieldCheck size={12} className="text-emerald-400" />
-                  <span>Cred Vault</span>
-                </button>
-              </div>
-            </div>
+            {/* 3. Web Preview */}
+            <button
+              onClick={() => setActiveView('preview')}
+              className="h-7 flex items-center gap-1.5 px-2.5 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap shrink-0"
+              style={{
+                background: activeView === 'preview' ? 'var(--surface)' : 'transparent',
+                color: activeView === 'preview' ? 'var(--accent)' : 'var(--text)',
+                border: activeView === 'preview' ? '1px solid var(--border)' : '1px solid transparent',
+                boxShadow: activeView === 'preview' ? 'var(--shadow-sm)' : 'none',
+              }}
+              title="Sandboxed Web Application Preview"
+            >
+              <Globe size={13} />
+              <span>Web Preview</span>
+              {previewPort && (
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse ml-0.5" />
+              )}
+            </button>
           </div>
         </div>
 
@@ -2889,6 +2712,69 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
             className="p-2 shrink-0 flex flex-col gap-1 border-t select-none transition-all"
             style={{ borderColor: 'var(--border)', background: 'var(--surface-2)' }}
           >
+            {workspaceType === 'professional' && (
+              <>
+                {/* Flight Recorder Button */}
+                <button
+                  onClick={() => setShowFlightRecorder(v => {
+                    const n = !v;
+                    if (n) {
+                      setShowMembersPanel(false);
+                      setShowSourceControl(false);
+                      setShowChat(false);
+                    }
+                    return n;
+                  })}
+                  className="flex items-center justify-between w-full px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors hover:bg-[var(--surface)]"
+                  style={{
+                    color: showFlightRecorder ? 'var(--accent)' : 'var(--text)',
+                    border: 'none',
+                    background: showFlightRecorder ? 'var(--surface)' : 'transparent',
+                    cursor: 'pointer',
+                  }}
+                  title="Session Flight Recorder"
+                >
+                  <div className="flex items-center gap-2">
+                    <Activity size={13} className="text-blue-400" />
+                    <span>Flight Recorder</span>
+                  </div>
+                  <span className="text-[10px] font-mono" style={{ color: 'var(--muted)' }}>
+                    REC
+                  </span>
+                </button>
+
+                {/* Observability Button */}
+                <button
+                  onClick={() => setShowObservability(v => {
+                    const n = !v;
+                    if (n) {
+                      setShowFlightRecorder(false);
+                      setShowMembersPanel(false);
+                      setShowSourceControl(false);
+                      setShowChat(false);
+                    }
+                    return n;
+                  })}
+                  className="flex items-center justify-between w-full px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors hover:bg-[var(--surface)]"
+                  style={{
+                    color: showObservability ? 'var(--accent)' : 'var(--text)',
+                    border: 'none',
+                    background: showObservability ? 'var(--surface)' : 'transparent',
+                    cursor: 'pointer',
+                  }}
+                  title="In-IDE Observability"
+                >
+                  <div className="flex items-center gap-2">
+                    <Activity size={13} style={{ color: 'var(--accent)' }} />
+                    <span>Observability</span>
+                  </div>
+                  <span className="text-[10px] font-mono" style={{ color: 'var(--muted)' }}>
+                    LIVE
+                  </span>
+                </button>
+              </>
+            )}
+
             {/* Super Option: Toggle Tree */}
             <button
               onClick={() => setIsManagementTreeExpanded(v => !v)}
@@ -2918,68 +2804,6 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
                 />
               </div>
             </button>
-	{workspaceType === 'professional' && (
-           <>
-	    {/* Flight Recorder Button */}
-<button
-  onClick={() => setShowFlightRecorder(v => {
-    const n = !v;
-    if (n) {
-      setShowMembersPanel(false);
-      setShowSourceControl(false);
-      setShowChat(false);
-    }
-    return n;
-  })}
-  className="flex items-center justify-between w-full px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors hover:bg-[var(--surface)]"
-  style={{
-    color: showFlightRecorder ? 'var(--accent)' : 'var(--text)',
-    border: 'none',
-    background: showFlightRecorder ? 'var(--surface)' : 'transparent',
-    cursor: 'pointer',
-  }}
-  title="Session Flight Recorder"
->
-  <div className="flex items-center gap-2">
-    <Activity size={13} className="text-blue-400" />
-    <span>Flight Recorder</span>
-  </div>
-  <span className="text-[10px] font-mono" style={{ color: 'var(--muted)' }}>
-    REC
-  </span>
-</button>
-
-{/* Observability Button */}
-<button
-  onClick={() => setShowObservability(v => {
-    const n = !v;
-    if (n) {
-      setShowFlightRecorder(false);
-      setShowMembersPanel(false);
-      setShowSourceControl(false);
-      setShowChat(false);
-    }
-    return n;
-  })}
-  className="flex items-center justify-between w-full px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors hover:bg-[var(--surface)]"
-  style={{
-    color: showObservability ? 'var(--accent)' : 'var(--text)',
-    border: 'none',
-    background: showObservability ? 'var(--surface)' : 'transparent',
-    cursor: 'pointer',
-  }}
-  title="In-IDE Observability"
->
-  <div className="flex items-center gap-2">
-    <Activity size={13} style={{ color: 'var(--accent)' }} />
-    <span>Observability</span>
-  </div>
-  <span className="text-[10px] font-mono" style={{ color: 'var(--muted)' }}>
-    LIVE
-  </span>
-</button>
-  </>
-)}
 
             {/* Expanded Option Tree — smooth CSS max-height animation */}
             <div
@@ -3133,70 +2957,6 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
                 detectedPort={previewPort}
                 onPortChange={setPreviewPort}
               />
-            </div>
-
-            {/* Universal Review Hub (Feature 5) */}
-            <div
-              className="w-full h-full flex flex-col overflow-hidden"
-              style={{ display: activeView === 'review' ? 'flex' : 'none' }}
-            >
-              <ReviewHub
-                workspaceId={workspace.id}
-                previewPort={previewPort}
-                onPortChange={setPreviewPort}
-                onOpenCodeReviews={() => setShowProfessionalPanel(true)}
-                onOpenInIDE={openFileByPath}
-                onLaunchDevServer={() => {
-                  setActiveView('editor');
-                  runFile();
-                }}
-                openReviewsCount={openReviewsCount}
-                currentUsername={user?.username}
-                currentUserRole={currentRole}
-                collaborators={Object.values(remoteCursors).map(c => ({
-                  id: c.socketId,
-                  username: c.username,
-                  color: c.color,
-                }))}
-              />
-            </div>
-
-            {/* Kanban Sprint Hub (In-Window View) */}
-            <div
-              className="w-full h-full flex flex-col overflow-hidden"
-              style={{ display: activeView === 'sprint' ? 'flex' : 'none' }}
-            >
-              <KanbanSprintHub
-                workspaceId={workspace.id}
-                workspaceType={(workspaceType === 'competitive' || workspaceType === 'professional') ? workspaceType : 'professional'}
-                myRole={currentRole}
-                currentUserId={user?.id ?? 0}
-                token={token}
-                socket={socketRef.current}
-                activeFilePath={activeTab?.path}
-                onOpenFile={(filePath) => {
-                  setActiveView('editor');
-                  openFileByPath(filePath);
-                }}
-                onClose={() => setActiveView('editor')}
-                embedded={true}
-              />
-            </div>
-
-            {/* Zero-Trust Ephemeral Credential Broker (Feature 6) */}
-            <div
-              className="w-full h-full flex flex-col overflow-hidden"
-              style={{ display: activeView === 'credentials' ? 'flex' : 'none' }}
-            >
-              <CredentialBrokerHub workspaceId={workspace.id} />
-            </div>
-
-            {/* Internal Developer Platform & Golden Paths (Feature 10) */}
-            <div
-              className="w-full h-full flex flex-col overflow-hidden"
-              style={{ display: activeView === 'goldenpath' ? 'flex' : 'none' }}
-            >
-              <GoldenPathHub workspaceId={workspace.id} />
             </div>
           </Suspense>
 
@@ -3857,12 +3617,15 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
         </div>
 
         <div className="flex items-center gap-2">
-          {/* Zero-Trust Security Status & Secret Scanner Quick Access (Flaw 4 resolved) */}
+          {/* Zero-Trust Security Status & Secret Scanner Quick Access */}
           <button
             type="button"
-            onClick={() => setActiveView('credentials')}
+            onClick={() => {
+              setProjectManagementInitialTab('credentials');
+              setShowProjectManagement(true);
+            }}
             className="flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono hover:bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
-            title="Zero-Trust Security Envelope Active — Click to access Credential Vault & Secret Scanner"
+            title="Zero-Trust Security Envelope Active — Click to open Cred Vault in Project Management"
           >
             <ShieldCheck size={11} className="text-emerald-400" />
             <span className="hidden sm:inline">Zero-Trust: Active</span>
@@ -3978,16 +3741,28 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
         />
       )}
 
-      {/* Unified Project Management Hub (Sprint Kanban & Pro Engineering Hub) */}
+      {/* Unified Project Management Hub (Sprint Kanban, Pro Engineering, Review Hub, Golden Paths & Cred Vault) */}
       {(showProjectManagement || showProfessionalPanel) && (
         <ProjectManagementHub
           workspace={workspace}
           workspaceType={workspaceType as any}
           myRole={currentRole}
           currentUserId={user?.id ?? 0}
+          currentUsername={user?.username}
           token={token}
           socket={liveSocket}
           activeFilePath={activeTab?.path}
+          previewPort={previewPort}
+          onPortChange={setPreviewPort}
+          onLaunchDevServer={() => {
+            setActiveView('editor');
+            runFile();
+          }}
+          collaborators={Object.values(remoteCursors).map(c => ({
+            id: c.socketId,
+            username: c.username,
+            color: c.color,
+          }))}
           initialTab={
             showProfessionalPanel
               ? 'reviews'

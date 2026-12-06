@@ -18,6 +18,7 @@ interface Props {
   ) => void;
   onUpdateAnnotation: (id: string, payload: Partial<PreviewAnnotation>) => void;
   onAddReply: (id: string, comment: string) => void;
+  pendingDropCoords?: { x: number; y: number; nonce: number } | null;
 }
 
 export function MobilePreviewSurface({
@@ -27,6 +28,7 @@ export function MobilePreviewSurface({
   onAddPin,
   onUpdateAnnotation,
   onAddReply,
+  pendingDropCoords,
 }: Props) {
   const [deviceModel, setDeviceModel] = useState<'iphone' | 'pixel'>('iphone');
   const [orientation, setOrientation] = useState<'portrait' | 'landscape'>('portrait');
@@ -118,6 +120,7 @@ export function MobilePreviewSurface({
           {/* Mobile Screen Iframe & Pins */}
           <div
             ref={screenRef}
+            data-pin-canvas="true"
             className="relative flex-1 w-full bg-white rounded-[36px] overflow-hidden"
           >
             <iframe
@@ -134,6 +137,7 @@ export function MobilePreviewSurface({
               onUpdateAnnotation={onUpdateAnnotation}
               onAddReply={onAddReply}
               containerRef={screenRef}
+              pendingDropCoords={pendingDropCoords}
             />
           </div>
 

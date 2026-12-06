@@ -258,6 +258,13 @@ const proxyHandler = (req, res) => {
           html = `${baseTag}\n${html}`;
         }
 
+        const contextMenuBridge = `<script>(function(){window.addEventListener('contextmenu',function(e){if(window.parent&&window.parent!==window){e.preventDefault();window.parent.postMessage({type:'codesync-preview-contextmenu',clientX:e.clientX,clientY:e.clientY},'*');}});})();</script>`;
+        if (html.includes('</body>')) {
+          html = html.replace('</body>', `${contextMenuBridge}</body>`);
+        } else {
+          html = `${html}${contextMenuBridge}`;
+        }
+
         res.writeHead(proxyRes.statusCode || 200, responseHeaders);
         res.end(html);
       });

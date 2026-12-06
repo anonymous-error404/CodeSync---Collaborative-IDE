@@ -18,6 +18,7 @@ interface Props {
   ) => void;
   onUpdateAnnotation: (id: string, payload: Partial<PreviewAnnotation>) => void;
   onAddReply: (id: string, comment: string) => void;
+  pendingDropCoords?: { x: number; y: number; nonce: number } | null;
 }
 
 export function DesktopPreviewSurface({
@@ -27,6 +28,7 @@ export function DesktopPreviewSurface({
   onAddPin,
   onUpdateAnnotation,
   onAddReply,
+  pendingDropCoords,
 }: Props) {
   const windowRef = useRef<HTMLDivElement>(null);
 
@@ -45,6 +47,7 @@ export function DesktopPreviewSurface({
       <div className="flex-1 flex items-center justify-center p-6 overflow-hidden" style={{ background: 'var(--bg)' }}>
         <div
           ref={windowRef}
+          data-pin-canvas="true"
           className="relative w-full max-w-5xl h-full max-h-[85vh] rounded-2xl overflow-hidden shadow-2xl border flex flex-col"
           style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
         >
@@ -82,6 +85,7 @@ export function DesktopPreviewSurface({
               onUpdateAnnotation={onUpdateAnnotation}
               onAddReply={onAddReply}
               containerRef={windowRef}
+              pendingDropCoords={pendingDropCoords}
             />
           </div>
         </div>
