@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import {
   Users, UserPlus, Copy, Check, Trash2, Crown, Shield, Eye, EyeOff, Edit3, X,
   GraduationCap, Lock, FileCode, Hand, Search, CheckSquare, Square, MinusSquare,
-  MessageSquare, Plus
+  MessageSquare, Plus, RefreshCw
 } from 'lucide-react';
 import type { WorkspaceMember, WorkspaceInvite, WorkspaceRole, WorkspaceType, StudentAccessLevel } from '../../types';
 import { collabService } from '../../services/workspaceCollabService';
@@ -38,6 +38,7 @@ export function MembersPanel({
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
   const [invites, setInvites] = useState<WorkspaceInvite[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshingMembers, setRefreshingMembers] = useState(false);
   const [error, setError] = useState('');
   const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null);
   const [generatingInvite, setGeneratingInvite] = useState(false);
@@ -76,8 +77,12 @@ export function MembersPanel({
     : (isOwner || isAdmin || isTeacher || isTeamLeader);
   const canManageInvites = canManageRoles || myRole === 'editor' || myRole === 'developer';
 
-  const fetchData = async () => {
-    setLoading(true);
+  const fetchData = async (silent = false) => {
+    if (silent) {
+      setRefreshingMembers(true);
+    } else {
+      setLoading(true);
+    }
     setError('');
     try {
       const [memRes, invRes, allowRes] = await Promise.all([
@@ -92,7 +97,11 @@ export function MembersPanel({
     } catch {
       setError('Failed to load collaboration data');
     } finally {
-      setLoading(false);
+      if (silent) {
+        setRefreshingMembers(false);
+      } else {
+        setLoading(false);
+      }
     }
   };
 
@@ -516,9 +525,21 @@ export function MembersPanel({
             {/* Members List */}
             <section>
               <div className="flex items-center justify-between mb-2">
-                <h3 className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--muted)' }}>
-                  Workspace Members ({filteredMembers.length}{filteredMembers.length !== members.length ? ` of ${members.length}` : ''})
-                </h3>
+                <div className="flex items-center gap-1.5">
+                  <h3 className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--muted)' }}>
+                    Workspace Members ({filteredMembers.length}{filteredMembers.length !== members.length ? ` of ${members.length}` : ''})
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => fetchData(true)}
+                    disabled={refreshingMembers}
+                    className="p-1 rounded-md btn-physical-surface cursor-pointer disabled:opacity-50"
+                    title="Reload members list"
+                    aria-label="Reload members list"
+                  >
+                    <RefreshCw size={11} className={refreshingMembers ? 'animate-spin text-[var(--accent)]' : ''} />
+                  </button>
+                </div>
                 <span className="text-[10px] px-2 py-0.5 rounded font-mono font-medium capitalize"
                   style={{
                     background: 'var(--surface-2)',

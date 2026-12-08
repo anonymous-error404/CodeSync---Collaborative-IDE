@@ -1,14 +1,15 @@
 import { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import ChatAndVoicePanel, { type ChatMessage } from './ChatAndVoicePanel';
+import VoiceCallPanel from './VoiceCallPanel';
 import {
   Play, Square, ChevronLeft, Sun, Moon, Plus, FileCode, Folder, FolderPlus,
   X, Terminal, Code2, Save, Pencil, Trash2, CheckCheck,
   Users, Layers, MessageSquare,
-  Phone, Headphones,
+  Phone,
   Lock, Unlock, Hand, HelpCircle, Bell, Radio, GraduationCap,
   Eye, Send, EyeOff, Briefcase, Trophy,
   Maximize2, Minimize2, ChevronUp, ChevronDown, GitPullRequest,
-  Cpu, GitBranch, FolderOpen, ChevronRight, Globe, Activity, ShieldCheck, Split
+  Cpu, GitBranch, FolderOpen, ChevronRight, Globe, Activity, ShieldCheck, Split, RefreshCw
 } from 'lucide-react';
 import { io, type Socket } from 'socket.io-client';
 import type { Workspace, FileItem, WorkspaceRole, SessionRole, WorkspaceType, StudentAccessLevel, LineComment } from '../../types';
@@ -78,10 +79,10 @@ const EXT_COLOR: Record<string, string> = {
 const extColor = (name: string) =>
   EXT_COLOR[name.split('.').pop()?.toLowerCase() ?? ''] ?? 'var(--muted)';
 
-interface Props { workspace: Workspace; myRole?: WorkspaceRole; onBack: () => void; }
+interface Props { workspace: Workspace; myRole?: WorkspaceRole; onBack: () => void; onReloadIde?: () => void; }
 interface Tab { id: string; name: string; path: string; content: string; dirty: boolean; }
 
-export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
+export function IDEShell({ workspace, myRole = 'owner', onBack, onReloadIde }: Props) {
   const { token, user } = useAuth();
   const { theme, toggleTheme } = useTheme();
 
@@ -138,6 +139,7 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
   const [socketConnected, setSocketConnected] = useState(false);
   const [liveSocket, setLiveSocket] = useState<Socket | null>(null);
   const [showChat, setShowChat] = useState(false);
+  const [showCall, setShowCall] = useState(false);
   const [isManagementTreeExpanded, setIsManagementTreeExpanded] = useState(false);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
@@ -404,7 +406,7 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
       }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'g' || e.key === 'G')) {
         e.preventDefault();
-        setShowSourceControl(p => { const n = !p; if (n) { setShowMembersPanel(false); setShowChat(false); } return n; });
+        setShowSourceControl(p => { const n = !p; if (n) { setShowMembersPanel(false); setShowChat(false); setShowCall(false); } return n; });
       }
     };
     window.addEventListener('keydown', handleGlobalKeyDown);
@@ -2226,33 +2228,66 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
             )
           )}
 
-          {/* Anchored Right Option: Comms (Call & Chat) Drawer Toggle */}
+          {/* Chat Drawer Toggle */}
           <button
-            onClick={() => setShowChat(v => !v)}
+            onClick={() => {
+              setShowChat((v) => {
+                const next = !v;
+                if (next) setShowCall(false);
+                return next;
+              });
+            }}
             className={`flex items-center gap-1.5 px-3 h-8 text-xs font-semibold transition-all cursor-pointer shrink-0 ${
-              showChat || voice.joined || (voice.callActive && !voice.joined)
-                ? 'btn-physical-primary'
-                : 'btn-physical-surface'
+              showChat ? 'btn-physical-primary' : 'btn-physical-surface'
             }`}
-            title={showChat ? 'Close Comms Drawer' : 'Open Comms Drawer'}
+            title={showChat ? 'Close Chat Drawer' : 'Open Chat Drawer'}
           >
-            {voice.joined ? (
-              <span className="flex items-center gap-1 text-emerald-300">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                <Headphones size={13} />
-              </span>
-            ) : voice.callActive ? (
-              <span className="flex items-center gap-1 text-amber-300">
-                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-                <Phone size={13} />
-              </span>
-            ) : (
-              <MessageSquare size={13} className={showChat ? 'text-white' : 'text-[var(--accent)]'} />
-            )}
-            <span>Comms</span>
+            <MessageSquare size={13} className={showChat ? 'text-white' : 'text-[var(--accent)]'} />
+            <span>Chat</span>
             {unreadChatCount > 0 && !showChat && (
               <span className="ml-0.5 px-1.5 py-0.2 text-[9px] font-bold bg-rose-500 text-white rounded-full leading-none font-mono">
                 {unreadChatCount}
+              </span>
+            )}
+          </button>
+
+          {/* Voice Call Drawer Toggle */}
+          <button
+            onClick={() => {
+              setShowCall((v) => {
+                const next = !v;
+                if (next) setShowChat(false);
+                return next;
+              });
+            }}
+            className={`flex items-center gap-1.5 px-3 h-8 text-xs font-semibold transition-all cursor-pointer shrink-0 ${
+              voice.joined || (voice.callActive && !voice.joined)
+                ? 'btn-physical-primary'
+                : showCall
+                ? 'btn-physical-primary'
+                : 'btn-physical-surface'
+            }`}
+            style={
+              voice.joined
+                ? { background: '#238636', borderColor: '#2ea043', color: '#ffffff' }
+                : voice.callActive
+                ? { background: '#d97706', borderColor: '#f59e0b', color: '#ffffff' }
+                : undefined
+            }
+            title={voice.joined ? 'Open Group Voice Call Drawer' : voice.callActive ? 'Join Active Voice Call' : 'Open Voice Call Drawer'}
+          >
+            {voice.joined || voice.callActive ? (
+              <span className="flex items-center gap-1">
+                <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                <Phone size={13} />
+              </span>
+            ) : (
+              <Phone size={13} className={showCall ? 'text-white' : 'text-emerald-400'} />
+            )}
+            <span>{voice.joined ? 'In Call' : voice.callActive ? 'Join Call' : 'Call'}</span>
+            {voice.callActive && voice.participants.length > 0 && (
+              <span className="ml-0.5 px-1.5 py-0.2 text-[9px] font-bold bg-black/30 text-white rounded-full leading-none font-mono">
+                {voice.participants.length}
               </span>
             )}
           </button>
@@ -2318,6 +2353,18 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
               )}
             </button>
           )}
+          {/* Reload IDE (keeps user inside current workspace) */}
+          {onReloadIde && (
+            <button
+              onClick={onReloadIde}
+              className="flex items-center justify-center w-8 h-8 btn-physical-surface cursor-pointer shrink-0"
+              title="Reload IDE"
+              aria-label="Reload IDE"
+            >
+              <RefreshCw size={13} />
+            </button>
+          )}
+
           {/* Theme toggle */}
           <button
             onClick={toggleTheme}
@@ -2722,6 +2769,7 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
                       setShowMembersPanel(false);
                       setShowSourceControl(false);
                       setShowChat(false);
+                      setShowCall(false);
                     }
                     return n;
                   })}
@@ -2752,6 +2800,7 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
                       setShowMembersPanel(false);
                       setShowSourceControl(false);
                       setShowChat(false);
+                      setShowCall(false);
                     }
                     return n;
                   })}
@@ -2817,7 +2866,7 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
               <div className="flex flex-col pl-2 border-l ml-2 my-1 gap-0.5" style={{ borderColor: 'var(--border)' }}>
                 {/* 1. Git Source Control */}
                 <button
-                  onClick={() => setShowSourceControl(v => { const n = !v; if (n) { setShowMembersPanel(false); setShowChat(false); } return n; })}
+                  onClick={() => setShowSourceControl(v => { const n = !v; if (n) { setShowMembersPanel(false); setShowChat(false); setShowCall(false); } return n; })}
                   className="flex items-center justify-between w-full px-2 py-1.5 rounded-md text-xs font-medium transition-colors hover:bg-[var(--surface)]"
                   style={{
                     color: showSourceControl ? '#fb923c' : 'var(--text)',
@@ -2839,7 +2888,7 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
 
                 {/* 2. Team Members */}
                 <button
-                  onClick={() => setShowMembersPanel(v => { const n = !v; if (n) { setShowSourceControl(false); setShowChat(false); } return n; })}
+                  onClick={() => setShowMembersPanel(v => { const n = !v; if (n) { setShowSourceControl(false); setShowChat(false); setShowCall(false); } return n; })}
                   className="flex items-center justify-between w-full px-2 py-1.5 rounded-md text-xs font-medium transition-colors hover:bg-[var(--surface)]"
                   style={{
                     color: showMembersPanel ? 'var(--accent)' : 'var(--text)',
@@ -3805,7 +3854,7 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
           }}
         />
       )}
-      {/* Right Chat & Voice Panel — always mounted, slides in/out */}
+      {/* Right Chat Panel — always mounted, slides in/out */}
       <div
         className="fixed right-0 top-[52px] bottom-0 w-80 flex flex-col z-30 transition-transform duration-300 ease-in-out"
         style={{
@@ -3823,8 +3872,26 @@ export function IDEShell({ workspace, myRole = 'owner', onBack }: Props) {
           messages={chatMessages}
           onSendMessage={handleSendChatMessage}
           onClose={() => setShowChat(false)}
+        />
+      </div>
+
+      {/* Right Voice Call Drawer — WhatsApp group call participant & speaker view */}
+      <div
+        className="fixed right-0 top-[52px] bottom-0 w-80 flex flex-col z-30 transition-transform duration-300 ease-in-out"
+        style={{
+          background: 'var(--surface)',
+          borderLeft: '1px solid var(--border)',
+          transform: showCall ? 'translateX(0)' : 'translateX(100%)',
+          pointerEvents: showCall ? 'auto' : 'none',
+          boxShadow: showCall ? '-4px 0 24px rgba(0, 0, 0, 0.15)' : 'none',
+        }}
+      >
+        <VoiceCallPanel
+          username={user?.username ?? 'Anonymous'}
+          mySocketId={liveSocket?.id}
           voice={voice}
-          isBroadcaster={isBroadcaster}
+          canEndForAll={isBroadcaster}
+          onClose={() => setShowCall(false)}
         />
       </div>
 

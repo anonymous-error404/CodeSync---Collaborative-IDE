@@ -144,10 +144,45 @@ function initWorkspaceSockets(io) {
     workspaceNamespace.to(`workspace:${wsId}`).emit('preview:port-detected', { port });
   });
 
-  // Room voice call tracking: roomName -> { teacherSocketId, teacherName }
+  // Room voice call tracking: roomName -> { starterSocketId, starterName, startedAt, participants: Map<socketId, Participant> }
   const activeCalls = new Map();
   // In-memory chat history: workspaceId -> Message[] (capped at 200 messages)
   const workspaceChatHistory = new Map();
+
+  const getCallSnapshot = (call) => ({
+    active: true,
+    starterSocketId: call.starterSocketId,
+    starterName: call.starterName,
+    teacherSocketId: call.starterSocketId,
+    teacherName: call.starterName,
+    startedAt: call.startedAt,
+    participants: [...call.participants.values()],
+  });
+
+  const removeParticipantFromCall = (roomName, targetSocketId) => {
+    const call = activeCalls.get(roomName);
+    if (!call || !call.participants.has(targetSocketId)) return;
+
+    call.participants.delete(targetSocketId);
+    if (call.participants.size === 0) {
+      activeCalls.delete(roomName);
+      workspaceNamespace.to(roomName).emit('voice-ended');
+      return;
+    }
+
+    if (call.starterSocketId === targetSocketId) {
+      const next = call.participants.values().next().value;
+      if (next) {
+        call.starterSocketId = next.socketId;
+        call.starterName = next.username;
+      }
+    }
+
+    workspaceNamespace.to(roomName).emit('voice-peer-left', {
+      socketId: targetSocketId,
+      ...getCallSnapshot(call),
+    });
+  };
 
   workspaceNamespace.on('connection', (socket) => {
     let currentWorkspaceId = null;
@@ -166,15 +201,7 @@ const leaveCurrentWorkspace = () => {
   const roomName = `workspace:${workspaceId}`;
 
   // Clean up voice call presence
-  const call = activeCalls.get(roomName);
-  if (call && call.teacherSocketId === socket.id) {
-    activeCalls.delete(roomName);
-    socket.to(roomName).emit('voice-ended');
-  } else if (call) {
-    workspaceNamespace.to(call.teacherSocketId).emit('voice-peer-left', {
-      socketId: socket.id,
-    });
-  }
+  removeParticipantFromCall(roomName, socket.id);
 
   // Notify others if a teacher disconnects
   if (socket.sessionRole === 'teacher') {
@@ -285,8 +312,8 @@ cancelWorkspaceHibernation(workspaceId);
 
       // Voice call presence for late joiners
       const call = activeCalls.get(roomName);
-      if (call) {
-        socket.emit('voice-started', { teacherSocketId: call.teacherSocketId, teacherName: call.teacherName });
+      if (call && call.participants.size > 0) {
+        socket.emit('voice-started', getCallSnapshot(call));
       }
 
       // Teaching session state notification
@@ -532,54 +559,118 @@ if (isNewWorkspaceJoin) {
       socket.to(`workspace:${workspaceId}`).emit('chatMessage', messageObj);
     });
 
-    // Voice call (teacher in education mode, or owner/admin in professional mode)
-    socket.on('voice-start', ({ workspaceId }) => {
+    // ── Collaborative Group Voice Call (full-mesh WebRTC signaling) ──
+    const handleEnterCall = (workspaceId, muted = false, isStart = false) => {
       if (!inRoom(workspaceId)) return;
-      const canStartVoice =
-        socket.sessionRole === 'teacher' ||
-        socket.role === 'owner' ||
-        socket.role === 'admin';
+      const roomName = `workspace:${workspaceId}`;
 
-      if (!canStartVoice) {
-        socket.emit('workspace-error', { message: 'Only the teacher or workspace admin can start a voice broadcast' });
-        return;
+      let call = activeCalls.get(roomName);
+      const isNewCall = !call;
+      if (!call) {
+        call = {
+          starterSocketId: socket.id,
+          starterName: socket.username,
+          startedAt: Date.now(),
+          participants: new Map(),
+        };
+        activeCalls.set(roomName, call);
       }
 
+      const existingPeers = [...call.participants.values()].filter(p => p.socketId !== socket.id);
+      const selfParticipant = {
+        socketId: socket.id,
+        userId: socket.userId,
+        username: socket.username || 'User',
+        role: socket.sessionRole && socket.sessionRole !== 'none' ? socket.sessionRole : (socket.role || 'member'),
+        muted: Boolean(muted),
+        speaking: false,
+        joinedAt: call.participants.get(socket.id)?.joinedAt || Date.now(),
+      };
+      call.participants.set(socket.id, selfParticipant);
+
+      const snapshot = getCallSnapshot(call);
+      socket.emit('voice-participants', {
+        ...snapshot,
+        existingPeers,
+      });
+
+      if (isNewCall || isStart) {
+        socket.to(roomName).emit('voice-started', snapshot);
+      }
+      socket.to(roomName).emit('voice-peer-joined', {
+        participant: selfParticipant,
+        ...snapshot,
+      });
+    };
+
+    socket.on('voice-start', ({ workspaceId, muted = false } = {}) => {
+      handleEnterCall(workspaceId, muted, true);
+    });
+
+    socket.on('voice-join', ({ workspaceId, muted = false } = {}) => {
+      handleEnterCall(workspaceId, muted, false);
+    });
+
+    socket.on('voice-leave', ({ workspaceId } = {}) => {
+      if (!inRoom(workspaceId)) return;
+      removeParticipantFromCall(`workspace:${workspaceId}`, socket.id);
+    });
+
+    socket.on('voice-signal', ({ workspaceId, to, data } = {}) => {
+      if (!inRoom(workspaceId) || !to || !data) return;
+      const target = workspaceNamespace.sockets.get(to);
       const roomName = `workspace:${workspaceId}`;
-      activeCalls.set(roomName, { teacherSocketId: socket.id, teacherName: socket.username });
-      socket.to(roomName).emit('voice-started', {
-        teacherSocketId: socket.id,
-        teacherName: socket.username,
+      if (!target || !target.rooms.has(roomName)) return;
+      const call = activeCalls.get(roomName);
+      target.emit('voice-signal', {
+        from: socket.id,
+        fromParticipant: call?.participants.get(socket.id) || {
+          socketId: socket.id,
+          userId: socket.userId,
+          username: socket.username || 'User',
+          role: socket.role || 'member',
+        },
+        data,
       });
     });
 
-    socket.on('voice-join', ({ workspaceId }) => {
-      if (!inRoom(workspaceId)) return;
-      const call = activeCalls.get(`workspace:${workspaceId}`);
-      if (!call) return;
-      workspaceNamespace.to(call.teacherSocketId).emit('voice-peer-joined', { socketId: socket.id });
-    });
-
-    socket.on('voice-leave', ({ workspaceId }) => {
-      if (!inRoom(workspaceId)) return;
-      const call = activeCalls.get(`workspace:${workspaceId}`);
-      if (call) workspaceNamespace.to(call.teacherSocketId).emit('voice-peer-left', { socketId: socket.id });
-    });
-
-    socket.on('voice-signal', ({ workspaceId, to, data }) => {
-      if (!inRoom(workspaceId) || !to || !data) return;
-      const target = workspaceNamespace.sockets.get(to);
-      if (!target || !target.rooms.has(`workspace:${workspaceId}`)) return;
-      target.emit('voice-signal', { from: socket.id, data });
-    });
-
-    socket.on('voice-stop', ({ workspaceId }) => {
+    socket.on('voice-media-state', ({ workspaceId, muted, speaking } = {}) => {
       if (!inRoom(workspaceId)) return;
       const roomName = `workspace:${workspaceId}`;
       const call = activeCalls.get(roomName);
-      if (call && call.teacherSocketId === socket.id) {
+      if (!call) return;
+      const participant = call.participants.get(socket.id);
+      if (!participant) return;
+
+      participant.muted = Boolean(muted);
+      participant.speaking = Boolean(speaking) && !participant.muted;
+
+      socket.to(roomName).emit('voice-media-state', {
+        socketId: socket.id,
+        muted: participant.muted,
+        speaking: participant.speaking,
+      });
+    });
+
+    socket.on('voice-stop', ({ workspaceId } = {}) => {
+      if (!inRoom(workspaceId)) return;
+      const roomName = `workspace:${workspaceId}`;
+      const call = activeCalls.get(roomName);
+      if (!call) return;
+
+      const canEndAll =
+        call.starterSocketId === socket.id ||
+        socket.sessionRole === 'teacher' ||
+        socket.role === 'teacher' ||
+        socket.role === 'owner' ||
+        socket.role === 'admin' ||
+        socket.role === 'team_leader';
+
+      if (canEndAll) {
         activeCalls.delete(roomName);
-        socket.to(roomName).emit('voice-ended');
+        workspaceNamespace.to(roomName).emit('voice-ended');
+      } else {
+        removeParticipantFromCall(roomName, socket.id);
       }
     });
 

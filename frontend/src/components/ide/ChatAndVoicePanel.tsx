@@ -1,24 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Socket } from 'socket.io-client';
-import { Mic, MicOff, Send, X, MessageSquare, Sparkles, Phone, PhoneOff, Headphones } from 'lucide-react';
+import { Mic, MicOff, Send, X, MessageSquare, Sparkles } from 'lucide-react';
 
 export interface ChatMessage {
   id: string;
   sender: string;
   text: string;
   timestamp: string;
-}
-
-interface VoiceState {
-  joined: boolean;
-  muted: boolean;
-  callActive: boolean;
-  teacherName?: string;
-  startCall: () => void;
-  endCall: () => void;
-  joinCall: () => void;
-  leaveCall: () => void;
-  toggleMute: () => void;
 }
 
 interface ChatAndVoicePanelProps {
@@ -28,8 +16,6 @@ interface ChatAndVoicePanelProps {
   messages?: ChatMessage[];
   onSendMessage?: (text: string) => void;
   onClose?: () => void;
-  voice?: VoiceState;
-  isBroadcaster?: boolean;
 }
 
 export default function ChatAndVoicePanel({
@@ -39,8 +25,6 @@ export default function ChatAndVoicePanel({
   messages: propMessages,
   onSendMessage,
   onClose,
-  voice,
-  isBroadcaster = false,
 }: ChatAndVoicePanelProps) {
   const [localMessages, setLocalMessages] = useState<ChatMessage[]>([]);
   const messages = propMessages ?? localMessages;
@@ -207,97 +191,6 @@ export default function ChatAndVoicePanel({
         )}
       </div>
 
-      {/* ── Voice Call Section (always at top) ── */}
-      {voice && (
-        <div
-          className="shrink-0 px-3 py-2.5 border-b flex flex-col gap-2"
-          style={{ background: 'var(--surface-2)', borderColor: 'var(--border)' }}
-        >
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5">
-              <Phone size={12} className="text-emerald-500" />
-              <span className="text-[11px] font-bold tracking-tight" style={{ color: 'var(--text)' }}>
-                Voice Call
-              </span>
-            </div>
-            {voice.joined ? (
-              <span className="flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full font-mono"
-                style={{ background: 'rgba(63,185,80,0.15)', color: '#3fb950', border: '1px solid rgba(63,185,80,0.3)' }}>
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                Connected
-              </span>
-            ) : voice.callActive ? (
-              <span className="flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full font-mono"
-                style={{ background: 'rgba(245,158,11,0.15)', color: '#f59e0b', border: '1px solid rgba(245,158,11,0.3)' }}>
-                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-                Live
-              </span>
-            ) : (
-              <span className="text-[10px] font-mono" style={{ color: 'var(--muted)' }}>Standby</span>
-            )}
-          </div>
-
-          <div className="flex gap-1.5">
-            {isBroadcaster ? (
-              voice.joined ? (
-                <>
-                  <button
-                    onClick={voice.toggleMute}
-                    className="flex-1 flex items-center justify-center gap-1 py-1 rounded-lg text-[11px] font-semibold btn-physical-surface cursor-pointer"
-                    title={voice.muted ? 'Unmute' : 'Mute'}
-                  >
-                    {voice.muted ? <MicOff size={12} className="text-red-400" /> : <Mic size={12} />}
-                    <span>{voice.muted ? 'Unmute' : 'Mute'}</span>
-                  </button>
-                  <button
-                    onClick={voice.endCall}
-                    className="flex-1 flex items-center justify-center gap-1 py-1 rounded-lg text-[11px] font-semibold cursor-pointer"
-                    style={{ background: 'var(--error)', color: 'white', border: 'none' }}
-                  >
-                    <PhoneOff size={12} />
-                    <span>End Call</span>
-                  </button>
-                </>
-              ) : (
-                <button
-                  onClick={voice.startCall}
-                  className="w-full flex items-center justify-center gap-1.5 py-1 rounded-lg text-[11px] font-semibold btn-physical-primary cursor-pointer"
-                  style={{ background: 'var(--success)', borderColor: 'var(--success)' }}
-                >
-                  <Phone size={12} />
-                  <span>Start Voice Call</span>
-                </button>
-              )
-            ) : voice.callActive ? (
-              voice.joined ? (
-                <button
-                  onClick={voice.leaveCall}
-                  className="w-full flex items-center justify-center gap-1.5 py-1 rounded-lg text-[11px] font-semibold btn-physical-surface cursor-pointer"
-                  style={{ color: 'var(--error)' }}
-                >
-                  <PhoneOff size={12} />
-                  <span>Leave Call</span>
-                </button>
-              ) : (
-                <button
-                  onClick={voice.joinCall}
-                  className="w-full flex items-center justify-center gap-1.5 py-1 rounded-lg text-[11px] font-semibold btn-physical-primary animate-pulse cursor-pointer"
-                  style={{ background: 'var(--success)', borderColor: 'var(--success)' }}
-                  title={`${voice.teacherName || 'Broadcaster'} is speaking`}
-                >
-                  <Headphones size={12} />
-                  <span>Join Call</span>
-                </button>
-              )
-            ) : (
-              <p className="text-[10px] w-full text-center py-0.5" style={{ color: 'var(--muted)' }}>
-                No active voice session in this workspace.
-              </p>
-            )}
-          </div>
-        </div>
-      )}
-
       {/* Messages Feed */}
       <div
         className="flex-1 overflow-y-auto p-4 space-y-3"
@@ -357,8 +250,8 @@ export default function ChatAndVoicePanel({
             value={inputMessage}
             onChange={(e) => setInputMessage(e.target.value)}
             placeholder={isListening ? 'Listening via microphone…' : 'Type a message…'}
-            className="w-full bg-transparent text-xs outline-none px-2 focus:outline-none"
-            style={{ color: 'var(--text)' }}
+            className="w-full bg-transparent text-xs px-2 border-0 outline-none focus:outline-none focus-visible:outline-none"
+            style={{ color: 'var(--text)', outline: 'none', boxShadow: 'none' }}
           />
 
           <button
