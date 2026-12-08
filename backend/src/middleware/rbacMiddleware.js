@@ -61,9 +61,9 @@ export function canRemoveMember(actorRole, targetRole) {
  * Validates whether an actor with actorRole can create an invite with inviteRole.
  */
 export function canCreateInviteRole(actorRole, inviteRole) {
-  // Only workspace owner/admin can invite a co-teacher
+  // Workspace owner, admin, or teacher can invite a co-teacher
   if (inviteRole === 'teacher') {
-    return ['owner', 'admin'].includes(actorRole);
+    return ['owner', 'admin', 'teacher'].includes(actorRole);
   }
   // No one can claim owner via invite
   if (['owner'].includes(inviteRole)) return false;

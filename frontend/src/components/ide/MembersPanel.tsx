@@ -1387,7 +1387,7 @@ export function MembersPanel({
                       {workspaceType === 'educational' ? (
                         <>
                           <option value="student">Student</option>
-                          {isOwner && <option value="teacher">Teacher</option>}
+                          {isTeacher && <option value="teacher">Teacher</option>}
                         </>
                       ) : workspaceType === 'professional' ? (
                         <>
