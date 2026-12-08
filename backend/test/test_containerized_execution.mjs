@@ -139,9 +139,9 @@ async function runUnitChecks() {
     termProjectDep.hasDependencies &&
       termProjectDep.mounts.some((m) => m.containerPath === '/workspace/node_modules' && !m.readOnly) &&
       termProjectDep.mounts.some((m) => m.containerPath === '/codesync-deps/python' && !m.readOnly) &&
-      termProjectDep.mounts.some((m) => m.containerPath === '/root/.m2' && !m.readOnly) &&
-      termProjectDep.mounts.some((m) => m.containerPath === '/root/.npm' && !m.readOnly) &&
-      termProjectDep.mounts.some((m) => m.containerPath === '/root/.cache/pip' && !m.readOnly)
+      termProjectDep.mounts.some((m) => m.containerPath === '/codesync-deps/m2' && !m.readOnly) &&
+      termProjectDep.mounts.some((m) => m.containerPath === '/codesync-deps/npm-cache' && !m.readOnly) &&
+      termProjectDep.mounts.some((m) => m.containerPath === '/codesync-deps/pip-cache' && !m.readOnly)
   );
 
   // Plain Python script inside a Node-only dir should NOT attach Node deps

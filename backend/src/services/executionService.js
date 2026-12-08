@@ -351,12 +351,9 @@ const safeExit = (code, reason = null) => {
       '--pids-limit', DOCKER_PIDS_LIMIT,
       '--security-opt', 'no-new-privileges',
       '--cap-drop', 'ALL',
-      '--cap-add', 'CHOWN',
-      '--cap-add', 'SETUID',
-      '--cap-add', 'SETGID',
-      '--cap-add', 'DAC_OVERRIDE',
-      '--cap-add', 'FOWNER',
     ];
+
+    this._appendUserIsolationArgs(dockerArgs);
 
     if (publish) {
       dockerArgs.push('--publish', `127.0.0.1:${allocatedPort}:${allocatedPort}`);
@@ -741,8 +738,8 @@ const safeExit = (code, reason = null) => {
         if (!readOnly && mode === 'terminal') {
           const npmCacheDir = path.join(wsDepsBase, 'npm-cache');
           fs.mkdirSync(npmCacheDir, { recursive: true });
-          addMount(npmCacheDir, '/root/.npm', false);
-          envVars.push('npm_config_cache=/root/.npm');
+          addMount(npmCacheDir, '/codesync-deps/npm-cache', false);
+          envVars.push('npm_config_cache=/codesync-deps/npm-cache');
         }
 
         if (nodePaths.length > 0) {
@@ -803,7 +800,8 @@ const safeExit = (code, reason = null) => {
         if (!readOnly && mode === 'terminal') {
           const pipCacheDir = path.join(wsDepsBase, 'pip-cache');
           fs.mkdirSync(pipCacheDir, { recursive: true });
-          addMount(pipCacheDir, '/root/.cache/pip', false);
+          addMount(pipCacheDir, '/codesync-deps/pip-cache', false);
+          envVars.push('PIP_CACHE_DIR=/codesync-deps/pip-cache');
         }
 
         envVars.push(`PYTHONPATH=${[...new Set(pyPaths)].join(':')}`);
@@ -839,7 +837,9 @@ const safeExit = (code, reason = null) => {
 
         if (hasJavaManifest || hasExtM2Dir || isJavaBuildCmd) {
           fs.mkdirSync(extM2Dir, { recursive: true });
-          addMount(extM2Dir, '/root/.m2', readOnly);
+          addMount(extM2Dir, '/codesync-deps/m2', readOnly);
+          envVars.push('MAVEN_OPTS=-Dmaven.repo.local=/codesync-deps/m2');
+          envVars.push('GRADLE_USER_HOME=/codesync-deps/m2');
         }
 
         const cpParts = ['.', '/tmp/classes'];
@@ -872,6 +872,21 @@ const safeExit = (code, reason = null) => {
   }
 
   /**
+   * Maps container UID/GID to the host Node user on POSIX and redirects caches/bytecode
+   * to /tmp so containers never leave root-owned files in workspaces or .codesync-deps.
+   * @private
+   */
+  _appendUserIsolationArgs(args) {
+    if (process.platform !== 'win32' && typeof process.getuid === 'function' && typeof process.getgid === 'function') {
+      args.push('--user', `${process.getuid()}:${process.getgid()}`);
+    } else {
+      // Non-POSIX Docker Desktop: keep standard package-manager filesystem capabilities
+      args.push('--cap-add', 'CHOWN', '--cap-add', 'DAC_OVERRIDE', '--cap-add', 'FOWNER');
+    }
+    args.push('-e', 'HOME=/tmp', '-e', 'PYTHONPYCACHEPREFIX=/tmp/pycache');
+  }
+
+  /**
    * Builds the `docker run` argument array for single-file execution.
    * Uses strict read-only workspace mounting, zero network, resource caps,
    * and attaches dependency mounts ONLY when project dependencies exist.
@@ -901,6 +916,8 @@ const safeExit = (code, reason = null) => {
       '--workdir',       containerWorkDir,
       '--volume',        `${workspaceDir}:/workspace:ro`,
     ];
+
+    this._appendUserIsolationArgs(baseArgs);
 
     for (const mount of depConfig.mounts) {
       baseArgs.push('--volume', `${mount.hostPath}:${mount.containerPath}:ro`);
@@ -1232,6 +1249,8 @@ const safeExit = (code, reason = null) => {
           '--security-opt', 'no-new-privileges',
           '-v', `${workspaceDir}:/workspace:ro`,
         ];
+
+        this._appendUserIsolationArgs(args);
 
         for (const mount of depConfig.mounts) {
           args.push('-v', `${mount.hostPath}:${mount.containerPath}:ro`);
