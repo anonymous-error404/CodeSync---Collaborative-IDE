@@ -1,22 +1,32 @@
 /**
  * AI Whiteboard Service
  * Powers AI Text-to-Diagram generation and Diagram/Text-to-Code synthesis.
- * Supports Google Gemini API (gemini-1.5-flash) with an intelligent built-in synthesizer fallback.
+ * Supports Google Gemini API (gemini-2.5-flash / gemini-2.0-flash) with a smart
+ * domain-aware synthesizer fallback when offline or without an API key.
  */
 
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
+const DEFAULT_GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+
+function getGeminiConfig() {
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+  const customModel = (process.env.GEMINI_MODEL || '').trim();
+  const models = customModel
+    ? [customModel, ...DEFAULT_GEMINI_MODELS.filter(m => m !== customModel)]
+    : DEFAULT_GEMINI_MODELS;
+  return { apiKey, models };
+}
 
 // Node colors and dimensions per diagram type
 const PALETTE = {
-  client: { stroke: '#58a6ff', fill: '#161b22', icon: '💻', w: 160, h: 70 },
-  gateway: { stroke: '#2f81f7', fill: '#161b22', icon: '🌐', w: 160, h: 70 },
-  service: { stroke: '#3fb950', fill: '#161b22', icon: '⚙️', w: 170, h: 75 },
-  database: { stroke: '#d29922', fill: '#161b22', icon: '🛢️', w: 150, h: 80 },
-  cache: { stroke: '#f0883e', fill: '#161b22', icon: '⚡', w: 140, h: 70 },
-  queue: { stroke: '#a371f7', fill: '#161b22', icon: '📨', w: 150, h: 70 },
-  worker: { stroke: '#79c0ff', fill: '#161b22', icon: '🔄', w: 160, h: 70 },
-  external: { stroke: '#7d8590', fill: '#161b22', icon: '🔌', w: 150, h: 70 },
-  decision: { stroke: '#f0883e', fill: '#161b22', icon: '❓', w: 140, h: 70 },
+  client:   { stroke: '#58a6ff', fill: '#161b22', icon: '💻', w: 170, h: 72 },
+  gateway:  { stroke: '#2f81f7', fill: '#161b22', icon: '🌐', w: 170, h: 72 },
+  service:  { stroke: '#3fb950', fill: '#161b22', icon: '⚙️', w: 175, h: 74 },
+  database: { stroke: '#d29922', fill: '#161b22', icon: '🛢️', w: 165, h: 76 },
+  cache:    { stroke: '#f0883e', fill: '#161b22', icon: '⚡', w: 155, h: 72 },
+  queue:    { stroke: '#a371f7', fill: '#161b22', icon: '📨', w: 165, h: 72 },
+  worker:   { stroke: '#79c0ff', fill: '#161b22', icon: '🔄', w: 170, h: 72 },
+  external: { stroke: '#7d8590', fill: '#161b22', icon: '🔌', w: 165, h: 72 },
+  decision: { stroke: '#f0883e', fill: '#161b22', icon: '❓', w: 160, h: 72 },
 };
 
 /**
@@ -45,19 +55,18 @@ export async function generateDiagramFromText({ prompt, diagramType = 'architect
     throw new Error('Prompt is required for diagram generation');
   }
 
-  // Attempt Gemini API call if key is available
-  if (GEMINI_API_KEY) {
+  const { apiKey } = getGeminiConfig();
+  if (apiKey) {
     try {
-      const geminiResult = await callGeminiForDiagram(prompt.trim(), diagramType);
+      const geminiResult = await callGeminiForDiagram(prompt.trim(), diagramType, apiKey);
       if (geminiResult && geminiResult.length > 0) {
         return geminiResult;
       }
     } catch (err) {
-      console.warn('[AI Whiteboard] Gemini API error, falling back to intelligent synthesizer:', err.message);
+      console.warn('[AI Whiteboard] Gemini API error, falling back to local synthesizer:', err.message);
     }
   }
 
-  // Intelligent Built-in Synthesizer Fallback
   return synthesizeDiagramLocally(prompt.trim(), diagramType);
 }
 
@@ -74,37 +83,93 @@ export async function generateCodeFromDiagram({ elements = [], prompt = '', lang
     throw new Error('Please provide either diagram elements or a prompt to generate code');
   }
 
-  // Attempt Gemini API call if key is available
-  if (GEMINI_API_KEY) {
+  const { apiKey } = getGeminiConfig();
+  if (apiKey) {
     try {
-      const geminiResult = await callGeminiForCode(elements, prompt.trim(), cleanLang, codeType);
+      const geminiResult = await callGeminiForCode(elements, prompt.trim(), cleanLang, codeType, apiKey);
       if (geminiResult && geminiResult.code) {
         return geminiResult;
       }
     } catch (err) {
-      console.warn('[AI Whiteboard] Gemini Code generation error, falling back to intelligent synthesizer:', err.message);
+      console.warn('[AI Whiteboard] Gemini Code generation error, falling back to local synthesizer:', err.message);
     }
   }
 
-  // Intelligent Built-in Code Synthesizer Fallback
   return synthesizeCodeLocally(elements, prompt.trim(), cleanLang, codeType, diagramSummary);
 }
 
 // ─── Gemini Integration ────────────────────────────────────────────────────────
 
-async function callGeminiForDiagram(prompt, diagramType) {
+async function callGeminiJson(promptText, apiKey) {
+  const { models } = getGeminiConfig();
+  let lastError = null;
+
+  for (const model of models) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: promptText }] }],
+          generationConfig: {
+            temperature: 0.2,
+            responseMimeType: 'application/json',
+          },
+        }),
+      });
+
+      if (!response.ok) {
+        const errBody = await response.text().catch(() => '');
+        throw new Error(`Gemini (${model}) HTTP ${response.status}: ${errBody.slice(0, 140)}`);
+      }
+
+      const data = await response.json();
+      const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!rawText) {
+        throw new Error(`Gemini (${model}) returned empty content`);
+      }
+
+      const stripped = rawText
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+      return JSON.parse(stripped);
+    } catch (err) {
+      lastError = err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  throw lastError || new Error('All configured Gemini models failed');
+}
+
+async function callGeminiForDiagram(prompt, diagramType, apiKey) {
+  const styleGuide = {
+    architecture: 'Produce a system architecture diagram showing clients, gateways/servers, services, caches, queues, and databases (4-8 nodes).',
+    flowchart: 'Produce a clear step-by-step workflow/flowchart with actors, request/processing steps, decisions if needed, and response/output steps (4-8 nodes) ordered left-to-right.',
+    database: 'Produce an ER / relational database schema diagram where each node represents a core table/entity (with key fields summarized concisely if short) and connectors represent foreign-key relationships (1:N, N:M).',
+    event_driven: 'Produce an event-driven streaming pipeline diagram showing producers, brokers/topics/queues, consumers/workers, and downstream stores/sinks (4-8 nodes).',
+  }[diagramType] || 'Produce a complete software architecture or flow diagram with 4-8 clear nodes.';
+
   const systemPrompt = `You are an expert system architect and software diagram generator.
-Convert the user description into a clean 2D whiteboard diagram structure with layout coordinates.
+${styleGuide}
+Ignore filler imperative words from the user such as "generate", "create diagram", etc., and focus on designing an accurate, complete diagram for what they described.
 Return ONLY valid JSON matching this schema:
 {
   "elements": [
     {
       "id": "node-1",
       "type": "rectangle",
-      "x": 100,
-      "y": 120,
+      "x": 120,
+      "y": 140,
       "width": 170,
-      "height": 75,
+      "height": 74,
       "text": "💻 Client App",
       "strokeColor": "#58a6ff",
       "fillColor": "#161b22",
@@ -122,50 +187,36 @@ Return ONLY valid JSON matching this schema:
   ]
 }
 Available diagramTypes: client, gateway, service, database, cache, queue, worker, external, decision.
-Keep x coordinates spaced by 220px horizontally and y coordinates spaced by 120px vertically. Connect logical components with connectors.`;
+Keep x coordinates spaced by ~240px horizontally and y coordinates spaced by ~140px vertically across rows. Connect every logical step/tier with labeled connectors.`;
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${GEMINI_API_KEY}`;
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [
-        {
-          role: 'user',
-          parts: [{ text: `${systemPrompt}\n\nUser Diagram Request:\nType: ${diagramType}\n${prompt}` }],
-        },
-      ],
-      generationConfig: {
-        temperature: 0.2,
-        responseMimeType: 'application/json',
-      },
-    }),
+  const parsed = await callGeminiJson(
+    `${systemPrompt}\n\nUser Diagram Request:\nStyle: ${diagramType}\nPrompt: ${prompt}`,
+    apiKey
+  );
+  const rawElements = Array.isArray(parsed) ? parsed : parsed?.elements || [];
+  if (rawElements.length === 0) return null;
+
+  const stamp = Date.now();
+  return rawElements.map((el, i) => {
+    const style = PALETTE[el.diagramType] || PALETTE.service;
+    const isConn = el.type === 'connector';
+    return {
+      ...el,
+      id: el.id || `gemini-el-${i}-${stamp}`,
+      type: el.type || 'rectangle',
+      x: typeof el.x === 'number' ? el.x : (isConn ? 0 : 120 + (i % 3) * 240),
+      y: typeof el.y === 'number' ? el.y : (isConn ? 0 : 150 + Math.floor(i / 3) * 140),
+      width: el.width || (isConn ? undefined : style.w),
+      height: el.height || (isConn ? undefined : style.h),
+      fillColor: el.fillColor || (isConn ? undefined : '#161b22'),
+      strokeWidth: el.strokeWidth || 2,
+      strokeColor: el.strokeColor || (isConn ? '#388bfd' : style.stroke),
+      ...(isConn ? { style: el.style || 'curved' } : {}),
+    };
   });
-
-  if (!response.ok) {
-    throw new Error(`Gemini API returned HTTP ${response.status}`);
-  }
-
-  const data = await response.json();
-  const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!rawText) return null;
-
-  const parsed = JSON.parse(rawText);
-  const rawElements = Array.isArray(parsed) ? parsed : parsed.elements || [];
-  return rawElements.map((el, i) => ({
-    ...el,
-    id: el.id || `gemini-el-${i}-${Date.now()}`,
-    type: el.type || 'rectangle',
-    x: typeof el.x === 'number' ? el.x : (el.type === 'connector' ? 0 : 120 + (i % 3) * 240),
-    y: typeof el.y === 'number' ? el.y : (el.type === 'connector' ? 0 : 160 + Math.floor(i / 3) * 130),
-    width: el.width || (el.type === 'connector' ? undefined : 160),
-    height: el.height || (el.type === 'connector' ? undefined : 70),
-    strokeWidth: el.strokeWidth || 2,
-    strokeColor: el.strokeColor || '#58a6ff',
-  }));
 }
 
-async function callGeminiForCode(elements, prompt, language, codeType) {
+async function callGeminiForCode(elements, prompt, language, codeType, apiKey) {
   const summary = summarizeElements(elements);
   const sysPrompt = `You are a Principal Software Engineer.
 Generate production-ready, clean, well-typed ${language} code based on the provided software diagram or user requirements.
@@ -177,98 +228,231 @@ Return JSON with:
   "summary": "Brief 1-2 sentence explanation of generated code"
 }`;
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${GEMINI_API_KEY}`;
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              text: `${sysPrompt}\n\nDiagram Architecture Summary:\n${summary}\n\nUser Extra Instructions:\n${prompt}\nTarget Code Type: ${codeType}`,
-            },
-          ],
-        },
-      ],
-      generationConfig: {
-        temperature: 0.2,
-        responseMimeType: 'application/json',
-      },
-    }),
-  });
-
-  if (!response.ok) {
-    throw new Error(`Gemini Code API returned HTTP ${response.status}`);
-  }
-
-  const data = await response.json();
-  const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!rawText) return null;
-
-  return JSON.parse(rawText);
+  const parsed = await callGeminiJson(
+    `${sysPrompt}\n\nDiagram Architecture Summary:\n${summary}\n\nUser Extra Instructions:\n${prompt}\nTarget Code Type: ${codeType}`,
+    apiKey
+  );
+  return parsed || null;
 }
 
 // ─── Intelligent Built-in Synthesizers (Offline / Fallback) ────────────────────
 
-function classifyKeyword(word) {
+const NOISE_WORDS_RX = /^(please|generate|create|build|design|draw|make|show|give|me|a|an|the|basic|simple|full|complete|diagram|flow\s*diagram|flowchart|workflow|architecture\s*diagram|architecture|system\s*design|system|er\s*diagram|schema|for|of|with|using|and|to)$/i;
+
+function classifyKeyword(word, defaultKind = 'service') {
+  if (defaultKind === 'database') return 'database';
   const lower = word.toLowerCase();
-  if (lower.match(/client|frontend|browser|user|mobile|react|app|web|ui/)) return 'client';
-  if (lower.match(/gateway|ingress|proxy|router|nginx|load balancer/)) return 'gateway';
-  if (lower.match(/db|database|sql|postgres|mongo|mysql|sqlite|store|dynamo/)) return 'database';
-  if (lower.match(/cache|redis|memcache/)) return 'cache';
-  if (lower.match(/queue|kafka|rabbit|sqs|pubsub|event|stream/)) return 'queue';
-  if (lower.match(/worker|cron|consumer|job|process/)) return 'worker';
-  if (lower.match(/external|stripe|thirdparty|payment|smtp|email|twilio/)) return 'external';
-  if (lower.match(/if|check|validate|is_|decision|decision\?/)) return 'decision';
-  return 'service';
+  if (lower.match(/cleint|client|frontend|browser|user|sender|recipient|mobile|react|app|web|ui/)) return 'client';
+  if (lower.match(/gateway|ingress|proxy|router|nginx|load balancer|server|ws|websocket/)) return 'gateway';
+  if (lower.match(/db|database|sql|postgres|mongo|mysql|sqlite|store|dynamo|table|users|orders|messages|products|payments|items/)) return 'database';
+  if (lower.match(/cache|redis|memcache|presence|session/)) return 'cache';
+  if (lower.match(/queue|kafka|rabbit|sqs|pubsub|event|stream|broker|topic/)) return 'queue';
+  if (lower.match(/worker|cron|consumer|job|process|analytics|notification|delivery/)) return 'worker';
+  if (lower.match(/external|stripe|thirdparty|payment|smtp|email|twilio|oauth/)) return 'external';
+  if (lower.match(/\?|check|verify|valid|auth\?|decision|^if\b/)) return 'decision';
+  return defaultKind;
+}
+
+function getDomainBlueprint(prompt, diagramType) {
+  const p = prompt.toLowerCase();
+
+  // 1. Chat / Messaging / Real-time communication
+  if (/\b(chat|messaging|messenger|slack|whatsapp|dm|realtime|real-time|socket\.io|websocket)\b/.test(p)) {
+    if (diagramType === 'database') {
+      return [
+        { label: 'Users Table', kind: 'database', edge: '1:N' },
+        { label: 'Conversations / Rooms', kind: 'database', edge: 'N:M' },
+        { label: 'Room Members', kind: 'database', edge: '1:N' },
+        { label: 'Messages Store', kind: 'database', edge: '1:N' },
+        { label: 'Read Receipts', kind: 'database', edge: '' },
+      ];
+    }
+    if (diagramType === 'event_driven') {
+      return [
+        { label: 'Sender Client', kind: 'client', edge: 'WS emit' },
+        { label: 'WebSocket Server', kind: 'gateway', edge: 'publish' },
+        { label: 'Chat Events Broker', kind: 'queue', edge: 'consume' },
+        { label: 'Message Persister Worker', kind: 'worker', edge: 'INSERT' },
+        { label: 'Messages Database', kind: 'database', edge: 'fan-out' },
+        { label: 'Recipient Client', kind: 'client', edge: '' },
+      ];
+    }
+    if (diagramType === 'flowchart') {
+      return [
+        { label: 'Sender Client', kind: 'client', edge: 'connect & send' },
+        { label: 'Auth & JWT Check', kind: 'decision', edge: 'verified' },
+        { label: 'WebSocket Chat Server', kind: 'gateway', edge: 'route room' },
+        { label: 'Message Handler', kind: 'service', edge: 'save & broadcast' },
+        { label: 'Messages Database', kind: 'database', edge: 'ACK stored' },
+        { label: 'Recipient Client', kind: 'client', edge: '' },
+      ];
+    }
+    return [
+      { label: 'Client (Web / Mobile)', kind: 'client', edge: 'HTTP / WS' },
+      { label: 'API & WebSocket Server', kind: 'gateway', edge: 'verify token' },
+      { label: 'Chat & Auth Service', kind: 'service', edge: 'pub/sub' },
+      { label: 'Redis Presence & Pub/Sub', kind: 'cache', edge: 'persist' },
+      { label: 'Messages Database', kind: 'database', edge: '' },
+    ];
+  }
+
+  // 2. Auth / Login / JWT / OAuth
+  if (/\b(auth|login|signin|sign-in|signup|jwt|oauth|rbac|password|session)\b/.test(p)) {
+    return [
+      { label: 'Client App', kind: 'client', edge: 'credentials' },
+      { label: 'API Gateway', kind: 'gateway', edge: 'forward' },
+      { label: 'Auth Service', kind: 'service', edge: 'verify hash' },
+      { label: 'Users Database', kind: 'database', edge: 'cache session' },
+      { label: 'Redis Token Store', kind: 'cache', edge: 'issue JWT' },
+    ];
+  }
+
+  // 3. E-commerce / Cart / Order / Checkout / Payment
+  if (/\b(ecommerce|e-commerce|shop|store|cart|checkout|order|payment|billing)\b/.test(p)) {
+    if (diagramType === 'database') {
+      return [
+        { label: 'Users', kind: 'database', edge: '1:N' },
+        { label: 'Products', kind: 'database', edge: 'N:M' },
+        { label: 'Orders', kind: 'database', edge: '1:N' },
+        { label: 'OrderItems', kind: 'database', edge: '1:1' },
+        { label: 'Payments', kind: 'database', edge: '' },
+      ];
+    }
+    return [
+      { label: 'Storefront Client', kind: 'client', edge: 'REST / GraphQL' },
+      { label: 'API Gateway', kind: 'gateway', edge: 'routes' },
+      { label: 'Catalog & Order Service', kind: 'service', edge: 'charge' },
+      { label: 'Payment Gateway', kind: 'external', edge: 'emit event' },
+      { label: 'Order Events Queue', kind: 'queue', edge: 'persist' },
+      { label: 'PostgreSQL Database', kind: 'database', edge: '' },
+    ];
+  }
+
+  // 4. Video / Streaming / Media / Upload
+  if (/\b(video|stream|streaming|youtube|netflix|media|upload|transcode)\b/.test(p)) {
+    return [
+      { label: 'Creator / Viewer Client', kind: 'client', edge: 'upload / play' },
+      { label: 'CDN & Edge Gateway', kind: 'gateway', edge: 'route' },
+      { label: 'Media API Service', kind: 'service', edge: 'enqueue' },
+      { label: 'Transcode Queue', kind: 'queue', edge: 'process' },
+      { label: 'Video Worker', kind: 'worker', edge: 'store chunks' },
+      { label: 'Object Storage & DB', kind: 'database', edge: '' },
+    ];
+  }
+
+  // 5. Generic Client-Server / API / Web App prompt
+  if (/\b(client|server|backend|frontend|api|rest|http|crud)\b/.test(p)) {
+    if (diagramType === 'flowchart') {
+      return [
+        { label: 'Client Request', kind: 'client', edge: 'HTTP / JSON' },
+        { label: 'Router / Middleware', kind: 'gateway', edge: 'validate' },
+        { label: 'Server Controller', kind: 'service', edge: 'query' },
+        { label: 'Database', kind: 'database', edge: 'response' },
+      ];
+    }
+    return [
+      { label: 'Client Application', kind: 'client', edge: 'HTTPS' },
+      { label: 'API Gateway / Server', kind: 'gateway', edge: 'dispatches' },
+      { label: 'Backend Service', kind: 'service', edge: 'reads/writes' },
+      { label: 'Cache', kind: 'cache', edge: 'queries' },
+      { label: 'Database', kind: 'database', edge: '' },
+    ];
+  }
+
+  return null;
+}
+
+function cleanTokenPhrase(raw) {
+  let s = raw
+    .replace(/^[-\*\d\.\s]+/, '')
+    .replace(/\bcleint\b/gi, 'Client')
+    .trim();
+
+  // Strip intro headings ending with colon or "with/using" when listing components
+  s = s.replace(/^[^:]{3,60}:\s+/, '');
+  s = s.replace(/^.*\b(?:system|architecture|app|application|platform|service|workflow|design|schema)\s+(?:with|using|including|having|via)\s+/i, '');
+
+  // Strip leading/trailing filler & directive words
+  let words = s.split(/\s+/).filter(Boolean);
+  while (words.length > 0 && NOISE_WORDS_RX.test(words[0])) words.shift();
+  while (words.length > 0 && NOISE_WORDS_RX.test(words[words.length - 1])) words.pop();
+  s = words.join(' ').trim();
+
+  if (!s || s.length < 2 || NOISE_WORDS_RX.test(s)) return '';
+  return s.replace(/\b(flow\s*diagram|architecture\s*diagram|diagram|generate)\b/gi, '').replace(/\s+/g, ' ').trim();
 }
 
 function synthesizeDiagramLocally(prompt, diagramType) {
   const timestamp = Date.now();
   const elements = [];
 
-  // Split on connectors, punctuation, and clauses
-  const tokens = prompt
-    .replace(/(->|-->|=>|connects to|calls|queries|publishes to|subscribes to|reads from|writes to|then)/gi, ' -> ')
-    .split(/->|\n|,|\.|\band\b|;/)
-    .map(s => s.trim())
-    .filter(Boolean);
+  // Normalize explicit arrow syntax & descriptive titles before splitting
+  const hasExplicitArrows = /(->|-->|=>|\bconnects to\b|\bcalls\b|\bqueries\b|\bpublishes to\b|\bsubscribes to\b|\breads from\b|\bwrites to\b|\bthen\b)/i.test(prompt);
+  const commaCount = (prompt.match(/,/g) || []).length;
 
-  const parsedNodes = [];
+  let normalized = prompt
+    .replace(/^[^:]{3,60}:\s+(?=.+(?:->|-->|=>|,))/, '')
+    .replace(/^.*\b(?:system|architecture|app|application|platform|workflow|design|schema)\s+(?:with|using|including|having)\s+(?=.+(?:->|-->|=>|,))/i, '')
+    .replace(/(->|-->|=>|\bconnects to\b|\bcalls\b|\bqueries\b|\bpublishes to\b|\bsubscribes to\b|\breads from\b|\bwrites to\b|\bthen\b)/gi, ' -> ');
+
+  const rawTokens = hasExplicitArrows || commaCount >= 2
+    ? normalized.split(/->|\n|,|\band\b|;/).map(s => s.trim()).filter(Boolean)
+    : [];
+
+  let parsedNodes = [];
   const seenLabels = new Set();
+  const defaultKind = diagramType === 'database' ? 'database' : diagramType === 'event_driven' ? 'queue' : 'service';
 
-  for (const token of tokens) {
-    const clean = token
-      .replace(/^[-\*\d\.\s]+/, '')
-      .replace(/^(and|with|a|an|the|create|build|diagram|of)\s+/i, '')
-      .trim();
+  for (const raw of rawTokens) {
+    const clean = cleanTokenPhrase(raw);
     if (!clean || clean.length < 2 || seenLabels.has(clean.toLowerCase())) continue;
     seenLabels.add(clean.toLowerCase());
-    const kind = classifyKeyword(clean);
     parsedNodes.push({
       label: clean.charAt(0).toUpperCase() + clean.slice(1),
-      kind,
+      kind: classifyKeyword(clean, defaultKind),
     });
   }
 
-  if (parsedNodes.length === 0) {
-    parsedNodes.push(
-      { label: 'Client (Web / Mobile)', kind: 'client' },
-      { label: 'API Gateway', kind: 'gateway' },
-      { label: 'Core Backend Service', kind: 'service' },
-      { label: 'PostgreSQL Database', kind: 'database' },
-      { label: 'Redis Cache', kind: 'cache' }
-    );
+  // Use rich domain blueprints whenever prompt is free-form prose or produced < 3 meaningful nodes
+  if (parsedNodes.length < 3) {
+    const blueprint = getDomainBlueprint(prompt, diagramType);
+    if (blueprint) {
+      parsedNodes = blueprint;
+    } else {
+      const topicWords = cleanTokenPhrase(prompt) || 'Core System';
+      const shortTopic = topicWords.split(/\s+/).slice(0, 3).map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+      if (diagramType === 'database') {
+        parsedNodes = [
+          { label: 'Users', kind: 'database', edge: '1:N' },
+          { label: `${shortTopic} Records`, kind: 'database', edge: '1:N' },
+          { label: 'Activity Logs', kind: 'database', edge: '1:N' },
+          { label: 'Metadata & Config', kind: 'database', edge: '' },
+        ];
+      } else if (diagramType === 'event_driven') {
+        parsedNodes = [
+          { label: 'Producer Client', kind: 'client', edge: 'emits' },
+          { label: `${shortTopic} Events`, kind: 'queue', edge: 'consumes' },
+          { label: 'Stream Worker', kind: 'worker', edge: 'writes' },
+          { label: 'Event Store DB', kind: 'database', edge: '' },
+        ];
+      } else {
+        parsedNodes = [
+          { label: 'Client App', kind: 'client', edge: 'requests' },
+          { label: 'API Gateway', kind: 'gateway', edge: 'routes' },
+          { label: `${shortTopic} Service`, kind: 'service', edge: 'caches' },
+          { label: 'Redis Cache', kind: 'cache', edge: 'persists' },
+          { label: 'Database', kind: 'database', edge: '' },
+        ];
+      }
+    }
   }
 
-  // Arrange in clean grid / tiered layout
-  const startX = 120;
-  const startY = 160;
+  // Arrange in clean grid / workflow layout
+  const startX = 110;
+  const startY = 150;
   const colGap = 240;
-  const rowGap = 130;
-  const maxPerRow = 3;
+  const rowGap = 140;
+  const maxPerRow = diagramType === 'flowchart' ? 4 : 3;
 
   const nodeElements = [];
 
@@ -299,10 +483,10 @@ function synthesizeDiagramLocally(prompt, diagramType) {
     elements.push(element);
   });
 
-  // Create logical sequential connectors between tiers
   for (let i = 0; i < nodeElements.length - 1; i++) {
     const src = nodeElements[i];
     const dst = nodeElements[i + 1];
+    const edgeLabel = parsedNodes[i].edge || (i === 0 ? 'requests' : i === 1 ? 'routes' : 'persists');
     elements.push({
       id: `ai-conn-${i}-${timestamp}`,
       type: 'connector',
@@ -312,7 +496,7 @@ function synthesizeDiagramLocally(prompt, diagramType) {
       targetId: dst.id,
       strokeColor: '#388bfd',
       strokeWidth: 2,
-      text: i === 0 ? 'requests' : i === 1 ? 'routes' : 'persists',
+      text: edgeLabel,
       style: 'curved',
     });
   }
