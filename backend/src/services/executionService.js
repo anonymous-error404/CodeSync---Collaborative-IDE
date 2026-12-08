@@ -1,16 +1,22 @@
 import { spawn } from 'child_process';
+import net from 'net';
 import path from 'path';
 import fs from 'fs';
 import { getWorkspacePath, resolveSafePath } from '../utils/pathSandbox.js';
-import { EXECUTION_TIMEOUT_MS } from '../config/workspaceConfig.js';
+import { EXECUTION_TIMEOUT_MS, STORAGE_ROOT } from '../config/workspaceConfig.js';
 import {
   DOCKER_IMAGES,
+  DOCKER_SANDBOX_IMAGE,
   DOCKER_MEMORY_LIMIT,
+  DOCKER_MEMORY_SWAP,
   DOCKER_CPU_LIMIT,
+  DOCKER_PIDS_LIMIT,
   CONTAINER_NAME_PREFIX,
 } from '../config/dockerConfig.js';
 import { detectPortFromOutput, clearPreviewPort } from './previewService.js';
 import { credentialBrokerService } from './credentialBrokerService.js';
+
+const DEPS_ROOT = path.join(STORAGE_ROOT, '.codesync-deps');
 
 const defaultWinDocker =
   process.platform === 'win32' && process.env.LOCALAPPDATA
@@ -22,10 +28,11 @@ const DOCKER_COMMAND =
 
 class ExecutionService {
   constructor() {
-    // Map<envKey, { process: ChildProcess, containerName: string|null, workspaceId: string, userId: string|number, username: string, isGlobal: boolean, filePath: string, isDocker: boolean, timeoutHandle: NodeJS.Timeout, safeExit: Function, startedAt: number }>
+    // Map<envKey, { process: ChildProcess, containerName: string|null, workspaceId: string, userId: string|number, username: string, isGlobal: boolean, filePath: string, isDocker: boolean, publishedPort?: number|null, timeoutHandle: NodeJS.Timeout, safeExit: Function, startedAt: number }>
     this.runningContainers = new Map();
     this.sessionCwd = new Map();
     this._dockerCheckCache = null;
+    this._sandboxImageCache = null;
   }
 
   /**
@@ -141,17 +148,17 @@ const safeExit = (code, reason = null) => {
     }
 
     // ── Docker Containerized Execution ──────────────────────────────────────
-    const containerName = isGlobal
-      ? `${CONTAINER_NAME_PREFIX}-${workspaceId}-global`
-      : `${CONTAINER_NAME_PREFIX}-${workspaceId}-u${userId}`;
+    const containerName = this._makeContainerName(workspaceId, userId, isGlobal, 'run');
 
     const containerWorkDir = fileSubDir === '.' || fileSubDir === ''
       ? '/workspace'
-      : `/workspace/${fileSubDir}`;
+      : `/workspace/${fileSubDir.replace(/\\/g, '/')}`;
 
     const dockerArgs = this._buildDockerArgs({
+      workspaceId,
       containerName,
       workspaceDir,
+      fileSubDir,
       containerWorkDir,
       fileName,
       ext,
@@ -197,9 +204,9 @@ const safeExit = (code, reason = null) => {
   }
 
   /**
-   * Executes an interactive shell command directly in the workspace directory.
-   * Enables running npm install, npm run dev, pip install, python app.py, git, etc.
-   * Streams stdout and stderr, supports bidirectional stdin, and handles termination.
+   * Executes an interactive shell command strictly inside an isolated Docker container.
+   * Mounts the workspace and any detected project dependency directories cleanly,
+   * streams stdout/stderr, supports bidirectional stdin, and forwards assigned preview ports.
    */
   async executeTerminalCommand({
     workspaceId,
@@ -282,10 +289,11 @@ const safeExit = (code, reason = null) => {
       return;
     }
 
-    // Kill any existing running process for this environment
+    // Kill any existing running process/container for this environment
     this.stopExecution(envKey);
 
     let exited = false;
+    let publishedPort = null;
     const safeExit = (code) => {
       if (exited) return;
       exited = true;
@@ -293,13 +301,11 @@ const safeExit = (code, reason = null) => {
       onExit(code);
     };
 
-    if (process.env.REQUIRE_DOCKER === 'true') {
-      const dockerUp = await this.isDockerRunning();
-      if (!dockerUp) {
-        onStderr('[Security] Host shell execution is disabled (REQUIRE_DOCKER=true and Docker engine is offline).\n');
-        safeExit(-1);
-        return;
-      }
+    const dockerUp = await this.isDockerRunning();
+    if (!dockerUp) {
+      onStderr('[Error] Runtime environment not available. Docker engine is not running or accessible.\nPlease start the Docker daemon to execute commands.\n');
+      safeExit(-1);
+      return;
     }
 
     const dangerousPatterns = [
@@ -311,94 +317,97 @@ const safeExit = (code, reason = null) => {
       /\breg\s+delete\b/i,
     ];
     if (dangerousPatterns.some(rx => rx.test(command))) {
-      onStderr('[Security] Blocked potentially destructive host command.\n');
+      onStderr('[Security] Blocked potentially destructive command.\n');
       safeExit(-1);
       return;
     }
 
-    console.log(`[Terminal Engine] Running command in ${currentCwd}: ${command}`);
+    const relCwd = path.relative(workspaceDir, currentCwd).replace(/\\/g, '/');
+    const containerWorkDir = relCwd ? `/workspace/${relCwd}` : '/workspace';
+    const containerName = this._makeContainerName(workspaceId, userId, isGlobal, 'term');
+    const image = await this._selectTerminalImage(command, workspaceDir, currentCwd);
+    const { port: allocatedPort, publish } = await this._allocateTerminalPort(workspaceId);
+    publishedPort = publish ? allocatedPort : null;
 
-    // Prepare a clean environment for the terminal child process.
-    // Explicitly delete host backend variables (PORT, secrets, db credentials)
-    // so user applications do not collide with CodeSync's own server port (5000)
-    // and cannot inspect server internal secrets.
+    const depConfig = this.resolveProjectDependencies({
+      workspaceId,
+      workspaceDir,
+      targetSubDir: relCwd,
+      mode: 'terminal',
+      ecosystem: 'auto',
+      command,
+      readOnly: false,
+    });
 
-    const childEnv = { ...process.env, FORCE_COLOR: '1' };
-
-// Normalize Windows PATH to prevent case-related environment conflicts
-if (process.platform === 'win32') {
-  const systemPath = process.env.PATH || process.env.Path || '';
-  childEnv.PATH = systemPath;
-  childEnv.Path = systemPath;
-}
-    // Assign an isolated port per workspace (range 3100-3899)
-    // so different workspaces never collide on the default port (3000)
-    const portHash = Math.abs(workspaceId.split('').reduce((acc, c) => ((acc << 5) - acc) + c.charCodeAt(0), 0)) % 800;
-    childEnv.PORT = String(3100 + portHash);
-
-    // Clean up any lingering zombie processes from this specific workspace directory
-    if (process.platform !== 'win32') {
-      try {
-        spawn('pkill', ['-9', '-f', workspaceId], { shell: false });
-      } catch { /* ignore */ }
-    }
-    delete childEnv.JWT_SECRET;
-    delete childEnv.JWT_EXPIRES_IN;
-    delete childEnv.DB_STORAGE;
-    delete childEnv.WORKSPACES_STORAGE_PATH;
-    delete childEnv.GOOGLE_CLIENT_SECRET;
-    delete childEnv.GOOGLE_CLIENT_ID;
-    delete childEnv.GOOGLE_CALLBACK_URL;
-    delete childEnv.GEMINI_API_KEY;
-    delete childEnv.GOOGLE_API_KEY;
-    delete childEnv.DATABASE_URL;
-
-    // Inject active workspace ephemeral credentials from Cred Vault
+    // Fetch active workspace ephemeral vault credentials without leaking host secrets
     const vaultEnv = await credentialBrokerService.getActiveWorkspaceEnvVars(workspaceId);
-    Object.assign(childEnv, vaultEnv);
-    // Always force development environment in workspaces so `npm install`
-    // installs all packages including devDependencies (vite, nodemon, etc.)
-    childEnv.NODE_ENV = 'development';
 
-    // Prepend workspace and current directory node_modules/.bin to PATH.
-    // Case-insensitively retrieve the existing system PATH (Windows uses 'Path', Unix uses 'PATH').
-    const cwdBin = path.join(currentCwd, 'node_modules', '.bin');
-    const wsBin = path.join(workspaceDir, 'node_modules', '.bin');
-    const nodeBinDir = path.dirname(process.execPath);
-    const existingPathKey = Object.keys(childEnv).find((k) => k.toLowerCase() === 'path') || 'PATH';
-    const existingPath = childEnv[existingPathKey] || '';
-    const pathDelimiter = path.delimiter || (process.platform === 'win32' ? ';' : ':');
-    const updatedPath = `${cwdBin}${pathDelimiter}${wsBin}${pathDelimiter}${nodeBinDir}${pathDelimiter}${existingPath}`;
+    const dockerArgs = [
+      'run', '--rm', '-i',
+      '--name', containerName,
+      '--memory', DOCKER_MEMORY_LIMIT,
+      '--memory-swap', DOCKER_MEMORY_SWAP,
+      '--cpus', DOCKER_CPU_LIMIT,
+      '--pids-limit', DOCKER_PIDS_LIMIT,
+      '--security-opt', 'no-new-privileges',
+      '--cap-drop', 'ALL',
+      '--cap-add', 'CHOWN',
+      '--cap-add', 'SETUID',
+      '--cap-add', 'SETGID',
+      '--cap-add', 'DAC_OVERRIDE',
+      '--cap-add', 'FOWNER',
+    ];
 
-    // Normalize PATH key across platforms to avoid duplicate/shadowing keys in libuv
-    for (const k of Object.keys(childEnv)) {
-      if (k.toLowerCase() === 'path') {
-        delete childEnv[k];
+    if (publish) {
+      dockerArgs.push('--publish', `127.0.0.1:${allocatedPort}:${allocatedPort}`);
+    }
+
+    dockerArgs.push(
+      '-e', `PORT=${allocatedPort}`,
+      '-e', 'HOST=0.0.0.0',
+      '-e', 'NODE_ENV=development',
+      '-e', 'FORCE_COLOR=1',
+      '-e', 'TERM=xterm-256color',
+      '-e', 'COLORTERM=truecolor',
+    );
+
+    if (vaultEnv && typeof vaultEnv === 'object') {
+      for (const [k, v] of Object.entries(vaultEnv)) {
+        if (k && v !== undefined && v !== null) {
+          dockerArgs.push('-e', `${k}=${String(v)}`);
+        }
       }
     }
-    childEnv.PATH = updatedPath;
-    if (process.platform === 'win32') {
-      childEnv.Path = updatedPath;
+
+    for (const envEntry of depConfig.envVars) {
+      dockerArgs.push('-e', envEntry);
     }
 
-    // Spawn child process with currentCwd as working directory
-    const child = spawn(command, {
-      cwd: currentCwd,
-      shell: true,
-      env: childEnv,
-      detached: process.platform !== 'win32',
-    });
+    dockerArgs.push('--volume', `${workspaceDir}:/workspace:rw`);
+
+    for (const mount of depConfig.mounts) {
+      dockerArgs.push('--volume', `${mount.hostPath}:${mount.containerPath}:${mount.readOnly ? 'ro' : 'rw'}`);
+    }
+
+    dockerArgs.push('--workdir', containerWorkDir, image, '/bin/sh', '-c', command);
+
+    console.log(
+      `[Docker Terminal] Container=${containerName} Image=${image} Cwd=${containerWorkDir} Deps=${depConfig.hasDependencies ? depConfig.ecosystems.join(',') : 'none'} Cmd=${command}`
+    );
+
+    const child = spawn(DOCKER_COMMAND, dockerArgs, { shell: false });
 
     this.runningContainers.set(envKey, {
       process: child,
-      containerName: null,
+      containerName,
       workspaceId,
       userId,
       username,
       isGlobal,
       command,
       filePath: command,
-      isDocker: false,
+      isDocker: true,
+      publishedPort,
       timeoutHandle: null,
       safeExit,
       startedAt: Date.now(),
@@ -409,6 +418,7 @@ if (process.platform === 'win32') {
       detectPortFromOutput(workspaceId, chunk);
       onStdout(credentialBrokerService.redactOutput(chunk));
     });
+
     child.stderr.on('data', (data) => {
       const chunk = data.toString();
       detectPortFromOutput(workspaceId, chunk);
@@ -416,12 +426,17 @@ if (process.platform === 'win32') {
     });
 
     child.on('error', (err) => {
-      onStderr(`\n[Terminal Error]: ${err.message}\n`);
+      onStderr(`\n[Docker Terminal Error]: ${err.message}\n`);
       safeExit(-1);
     });
 
     child.on('close', (code) => {
-      clearPreviewPort(workspaceId);
+      const hasOtherServer = [...this.runningContainers.entries()].some(
+        ([k, v]) => k !== envKey && v.workspaceId === workspaceId && v.publishedPort
+      );
+      if (!hasOtherServer) {
+        clearPreviewPort(workspaceId);
+      }
       safeExit(code ?? 0);
     });
   }
@@ -482,23 +497,422 @@ if (process.platform === 'win32') {
   }
 
   /**
-   * Builds the `docker run` argument array for the given language/file.
+   * Generates a unique collision-free container name for every execution.
    * @private
    */
-  _buildDockerArgs({ containerName, workspaceDir, containerWorkDir, fileName, ext }) {
+  _makeContainerName(workspaceId, userId = 'global', isGlobal = false, tag = 'exec') {
+    const scope = isGlobal ? 'global' : `u${userId ?? 'anon'}`;
+    const safeWs = String(workspaceId || 'ws').replace(/[^a-zA-Z0-9_.-]/g, '').slice(0, 32);
+    const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    return `${CONTAINER_NAME_PREFIX}-${safeWs}-${scope}-${tag}-${suffix}`;
+  }
+
+  /**
+   * Checks whether the optional unified multi-runtime sandbox image is built locally.
+   * Cached for 30 seconds to avoid repeated daemon calls.
+   * @private
+   */
+  async _hasSandboxImage() {
+    const now = Date.now();
+    if (this._sandboxImageCache && (now - this._sandboxImageCache.time < 30000)) {
+      return this._sandboxImageCache.available;
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const child = spawn(DOCKER_COMMAND, ['image', 'inspect', DOCKER_SANDBOX_IMAGE], { shell: false });
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try { child.kill('SIGKILL'); } catch { /* ignore */ }
+          this._sandboxImageCache = { available: false, time: Date.now() };
+          resolve(false);
+        }
+      }, 2000);
+      child.on('close', (code) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          const available = code === 0;
+          this._sandboxImageCache = { available, time: Date.now() };
+          resolve(available);
+        }
+      });
+      child.on('error', () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          this._sandboxImageCache = { available: false, time: Date.now() };
+          resolve(false);
+        }
+      });
+    });
+  }
+
+  /**
+   * Walks upward from targetDir to workspaceDir inclusive (without escaping workspaceDir).
+   * @private
+   */
+  _walkProjectDirs(targetDir, workspaceDir) {
+    const rootResolved = path.resolve(workspaceDir);
+    let current = path.resolve(targetDir || workspaceDir);
+    const relFromRoot = path.relative(rootResolved, current);
+    if (relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) {
+      return [rootResolved];
+    }
+    const dirs = [];
+    while (true) {
+      dirs.push(current);
+      if (current === rootResolved) break;
+      const parent = path.dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+    return dirs;
+  }
+
+  /**
+   * Selects the best container image for a terminal command (prefers unified sandbox
+   * image if available; otherwise matches runtime by command or project manifests).
+   * @private
+   */
+  async _selectTerminalImage(command, workspaceDir, currentCwd) {
+    if (await this._hasSandboxImage()) {
+      return DOCKER_SANDBOX_IMAGE;
+    }
+
+    const cmd = command || '';
+    if (/\b(python3?|pip3?|pytest|flask|uvicorn|gunicorn|django|poetry|pipenv)\b/i.test(cmd) || /\.py\b/i.test(cmd)) {
+      return DOCKER_IMAGES.python;
+    }
+    if (/\b(javac?|mvn|mvnw|gradle|gradlew|jar)\b/i.test(cmd) || /\.java\b/i.test(cmd)) {
+      return DOCKER_IMAGES.java;
+    }
+    if (/\b(node|npm|npx|yarn|pnpm|vite|nodemon|tsx?)\b/i.test(cmd) || /\.(js|mjs|cjs)\b/i.test(cmd)) {
+      return DOCKER_IMAGES.node;
+    }
+
+    const dirs = this._walkProjectDirs(currentCwd, workspaceDir);
+    for (const dir of dirs) {
+      if (
+        fs.existsSync(path.join(dir, 'pom.xml')) ||
+        fs.existsSync(path.join(dir, 'build.gradle')) ||
+        fs.existsSync(path.join(dir, 'build.gradle.kts'))
+      ) {
+        return DOCKER_IMAGES.java;
+      }
+      if (
+        fs.existsSync(path.join(dir, 'requirements.txt')) ||
+        fs.existsSync(path.join(dir, 'pyproject.toml')) ||
+        fs.existsSync(path.join(dir, 'Pipfile')) ||
+        fs.existsSync(path.join(dir, 'setup.py'))
+      ) {
+        return DOCKER_IMAGES.python;
+      }
+      if (fs.existsSync(path.join(dir, 'package.json'))) {
+        return DOCKER_IMAGES.node;
+      }
+    }
+
+    return DOCKER_IMAGES.node;
+  }
+
+  /**
+   * Probes whether 127.0.0.1:<port> is free on the host for preview publishing.
+   * @private
+   */
+  _isHostPortFree(port) {
+    return new Promise((resolve) => {
+      const server = net.createServer();
+      server.once('error', () => resolve(false));
+      server.once('listening', () => {
+        server.close(() => resolve(true));
+      });
+      server.listen(port, '127.0.0.1');
+    });
+  }
+
+  /**
+   * Allocates an isolated host->container preview port (range 3100-3899) without
+   * colliding with already-running terminal containers in the same workspace.
+   * @private
+   */
+  async _allocateTerminalPort(workspaceId) {
+    const portHash = Math.abs(
+      String(workspaceId).split('').reduce((acc, c) => ((acc << 5) - acc) + c.charCodeAt(0), 0)
+    ) % 800;
+    const basePort = 3100 + portHash;
+
+    const usedPorts = new Set(
+      [...this.runningContainers.values()]
+        .map(v => v.publishedPort)
+        .filter(Boolean)
+    );
+
+    if (!usedPorts.has(basePort) && await this._isHostPortFree(basePort)) {
+      return { port: basePort, publish: true };
+    }
+
+    for (let offset = 1; offset < 800; offset++) {
+      const candidate = 3100 + ((portHash + offset) % 800);
+      if (!usedPorts.has(candidate) && await this._isHostPortFree(candidate)) {
+        return { port: candidate, publish: true };
+      }
+    }
+
+    return { port: basePort, publish: false };
+  }
+
+  /**
+   * Resolves project dependency mounts & environment variables.
+   * When a project needs dependencies (e.g. package.json / node_modules, requirements.txt /
+   * pip packages, pom.xml / Maven cache / lib jars), every container created for that project
+   * receives explicit dependency mounts so packages persist and are found across containers.
+   * Plain standalone code files without dependency markers receive zero extra mounts.
+   */
+  resolveProjectDependencies({
+    workspaceId,
+    workspaceDir,
+    targetSubDir = '',
+    mode = 'file',
+    ecosystem = 'auto',
+    command = '',
+    readOnly = true,
+  }) {
+    const safeWsId = String(workspaceId || 'ws').replace(/[^a-zA-Z0-9_.-]/g, '');
+    const wsDepsBase = path.join(DEPS_ROOT, safeWsId);
+    const targetDir = targetSubDir && targetSubDir !== '.'
+      ? path.resolve(workspaceDir, targetSubDir)
+      : workspaceDir;
+    const dirsToCheck = this._walkProjectDirs(targetDir, workspaceDir);
+
+    const mounts = [];
+    const envVars = [];
+    const ecosystems = [];
+    const binDirs = [];
+    const mountSet = new Set();
+    let javaClasspath = '';
+
+    const addMount = (hostPath, containerPath, isRo) => {
+      const key = `${path.resolve(hostPath)}->${containerPath}`;
+      if (mountSet.has(key)) return;
+      mountSet.add(key);
+      mounts.push({ hostPath, containerPath, readOnly: isRo });
+    };
+
+    // ── 1. Node.js dependencies ─────────────────────────────────────────────
+    if (ecosystem === 'node' || ecosystem === 'auto') {
+      const hasNodeManifest = dirsToCheck.some((dir) =>
+        fs.existsSync(path.join(dir, 'package.json')) ||
+        fs.existsSync(path.join(dir, 'package-lock.json')) ||
+        fs.existsSync(path.join(dir, 'yarn.lock')) ||
+        fs.existsSync(path.join(dir, 'pnpm-lock.yaml'))
+      );
+
+      const workspaceNodeModules = [];
+      for (const dir of dirsToCheck) {
+        const nm = path.join(dir, 'node_modules');
+        if (fs.existsSync(nm) && fs.statSync(nm).isDirectory()) {
+          workspaceNodeModules.push(nm);
+        }
+      }
+
+      const extNodeModules = path.join(wsDepsBase, 'node_modules');
+      const hasExtNodeModules = fs.existsSync(extNodeModules) && fs.statSync(extNodeModules).isDirectory();
+      const isNodePkgCmd = mode === 'terminal' && /\b(npm|npx|yarn|pnpm)\b/.test(command || '');
+
+      if (hasNodeManifest || workspaceNodeModules.length > 0 || hasExtNodeModules || isNodePkgCmd) {
+        ecosystems.push('node');
+        const nodePaths = [];
+
+        for (const nmHost of workspaceNodeModules) {
+          const relNm = path.relative(workspaceDir, nmHost).replace(/\\/g, '/');
+          const containerNm = relNm ? `/workspace/${relNm}` : '/workspace/node_modules';
+          addMount(nmHost, containerNm, readOnly);
+          nodePaths.push(containerNm);
+          binDirs.push(`${containerNm}/.bin`);
+        }
+
+        if (hasExtNodeModules) {
+          addMount(extNodeModules, '/codesync-deps/node_modules', readOnly);
+          nodePaths.push('/codesync-deps/node_modules');
+          binDirs.push('/codesync-deps/node_modules/.bin');
+        }
+
+        if (!readOnly && mode === 'terminal') {
+          const npmCacheDir = path.join(wsDepsBase, 'npm-cache');
+          fs.mkdirSync(npmCacheDir, { recursive: true });
+          addMount(npmCacheDir, '/root/.npm', false);
+          envVars.push('npm_config_cache=/root/.npm');
+        }
+
+        if (nodePaths.length > 0) {
+          envVars.push(`NODE_PATH=${[...new Set(nodePaths)].join(':')}`);
+        }
+      }
+    }
+
+    // ── 2. Python dependencies ──────────────────────────────────────────────
+    if (ecosystem === 'python' || ecosystem === 'auto') {
+      const hasPyManifest = dirsToCheck.some((dir) =>
+        fs.existsSync(path.join(dir, 'requirements.txt')) ||
+        fs.existsSync(path.join(dir, 'pyproject.toml')) ||
+        fs.existsSync(path.join(dir, 'Pipfile')) ||
+        fs.existsSync(path.join(dir, 'setup.py')) ||
+        fs.existsSync(path.join(dir, 'environment.yml'))
+      );
+
+      const extPyDir = path.join(wsDepsBase, 'python');
+      const hasExtPyDir = fs.existsSync(extPyDir) && fs.statSync(extPyDir).isDirectory();
+
+      const existingVenvs = [];
+      for (const dir of dirsToCheck) {
+        for (const venvName of ['.venv', 'venv']) {
+          const vp = path.join(dir, venvName);
+          if (fs.existsSync(vp) && fs.statSync(vp).isDirectory()) {
+            existingVenvs.push(vp);
+          }
+        }
+      }
+
+      const isPyPkgCmd = mode === 'terminal' && /\b(pip3?\s+(install|uninstall|freeze|list|download|show)|poetry\b|pipenv\b)/.test(command || '');
+
+      if (hasPyManifest || hasExtPyDir || existingVenvs.length > 0 || isPyPkgCmd) {
+        ecosystems.push('python');
+        fs.mkdirSync(extPyDir, { recursive: true });
+        addMount(extPyDir, '/codesync-deps/python', readOnly);
+
+        const pyPaths = ['/codesync-deps/python'];
+        binDirs.push('/codesync-deps/python/bin');
+
+        for (const vp of existingVenvs) {
+          const relVenv = path.relative(workspaceDir, vp).replace(/\\/g, '/');
+          const containerVenv = relVenv ? `/workspace/${relVenv}` : '/workspace/.venv';
+          addMount(vp, containerVenv, readOnly);
+          binDirs.push(`${containerVenv}/bin`);
+          const libDir = path.join(vp, 'lib');
+          if (fs.existsSync(libDir)) {
+            for (const sub of fs.readdirSync(libDir)) {
+              const sp = path.join(libDir, sub, 'site-packages');
+              if (fs.existsSync(sp)) {
+                pyPaths.push(`${containerVenv}/lib/${sub}/site-packages`);
+              }
+            }
+          }
+        }
+
+        if (!readOnly && mode === 'terminal') {
+          const pipCacheDir = path.join(wsDepsBase, 'pip-cache');
+          fs.mkdirSync(pipCacheDir, { recursive: true });
+          addMount(pipCacheDir, '/root/.cache/pip', false);
+        }
+
+        envVars.push(`PYTHONPATH=${[...new Set(pyPaths)].join(':')}`);
+        envVars.push('PIP_TARGET=/codesync-deps/python');
+        envVars.push('PIP_DISABLE_PIP_VERSION_CHECK=1');
+      }
+    }
+
+    // ── 3. Java / JVM dependencies ──────────────────────────────────────────
+    if (ecosystem === 'java' || ecosystem === 'auto') {
+      const hasJavaManifest = dirsToCheck.some((dir) =>
+        fs.existsSync(path.join(dir, 'pom.xml')) ||
+        fs.existsSync(path.join(dir, 'build.gradle')) ||
+        fs.existsSync(path.join(dir, 'build.gradle.kts')) ||
+        fs.existsSync(path.join(dir, 'settings.gradle')) ||
+        fs.existsSync(path.join(dir, 'settings.gradle.kts'))
+      );
+
+      const existingLibDirs = [];
+      for (const dir of dirsToCheck) {
+        const libDir = path.join(dir, 'lib');
+        if (fs.existsSync(libDir) && fs.statSync(libDir).isDirectory()) {
+          existingLibDirs.push(libDir);
+        }
+      }
+
+      const extM2Dir = path.join(wsDepsBase, 'm2');
+      const hasExtM2Dir = fs.existsSync(extM2Dir) && fs.statSync(extM2Dir).isDirectory();
+      const isJavaBuildCmd = mode === 'terminal' && /\b(mvn|mvnw|gradle|gradlew)\b/.test(command || '');
+
+      if (hasJavaManifest || existingLibDirs.length > 0 || hasExtM2Dir || isJavaBuildCmd) {
+        ecosystems.push('java');
+
+        if (hasJavaManifest || hasExtM2Dir || isJavaBuildCmd) {
+          fs.mkdirSync(extM2Dir, { recursive: true });
+          addMount(extM2Dir, '/root/.m2', readOnly);
+        }
+
+        const cpParts = ['.', '/tmp/classes'];
+        for (const libHost of existingLibDirs) {
+          const relLib = path.relative(workspaceDir, libHost).replace(/\\/g, '/');
+          const containerLib = relLib ? `/workspace/${relLib}` : '/workspace/lib';
+          addMount(libHost, containerLib, readOnly);
+          cpParts.push(`${containerLib}/*`);
+        }
+
+        if (existingLibDirs.length > 0) {
+          javaClasspath = cpParts.join(':');
+          envVars.push(`CLASSPATH=${javaClasspath}`);
+        }
+      }
+    }
+
+    if (binDirs.length > 0) {
+      const uniqueBins = [...new Set(binDirs)];
+      envVars.push(`PATH=${uniqueBins.join(':')}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`);
+    }
+
+    return {
+      hasDependencies: mounts.length > 0 || ecosystems.length > 0,
+      ecosystems,
+      mounts,
+      envVars,
+      javaClasspath,
+    };
+  }
+
+  /**
+   * Builds the `docker run` argument array for single-file execution.
+   * Uses strict read-only workspace mounting, zero network, resource caps,
+   * and attaches dependency mounts ONLY when project dependencies exist.
+   * @private
+   */
+  _buildDockerArgs({ workspaceId, containerName, workspaceDir, fileSubDir = '', containerWorkDir, fileName, ext }) {
+    const ecosystem = ext === '.py' ? 'python' : ext === '.java' ? 'java' : 'node';
+    const depConfig = this.resolveProjectDependencies({
+      workspaceId,
+      workspaceDir,
+      targetSubDir: fileSubDir,
+      mode: 'file',
+      ecosystem,
+      readOnly: true,
+    });
+
     const baseArgs = [
       'run', '--rm',
-      '--name',    containerName,
-      '--network', 'none',
-      '--memory',  DOCKER_MEMORY_LIMIT,
-      '--cpus',    DOCKER_CPU_LIMIT,
-      '--workdir', containerWorkDir,
+      '--name',          containerName,
+      '--network',       'none',
+      '--memory',        DOCKER_MEMORY_LIMIT,
+      '--memory-swap',   DOCKER_MEMORY_SWAP,
+      '--cpus',          DOCKER_CPU_LIMIT,
+      '--pids-limit',    DOCKER_PIDS_LIMIT,
+      '--cap-drop',      'ALL',
+      '--security-opt',  'no-new-privileges',
+      '--workdir',       containerWorkDir,
+      '--volume',        `${workspaceDir}:/workspace:ro`,
     ];
+
+    for (const mount of depConfig.mounts) {
+      baseArgs.push('--volume', `${mount.hostPath}:${mount.containerPath}:ro`);
+    }
+
+    for (const envEntry of depConfig.envVars) {
+      baseArgs.push('-e', envEntry);
+    }
 
     if (ext === '.js' || ext === '.mjs' || ext === '.cjs') {
       return [
         ...baseArgs,
-        '--volume', `${workspaceDir}:/workspace:ro`,
         DOCKER_IMAGES.node,
         'node', fileName,
       ];
@@ -507,18 +921,19 @@ if (process.platform === 'win32') {
     if (ext === '.py') {
       return [
         ...baseArgs,
-        '--volume', `${workspaceDir}:/workspace:ro`,
         DOCKER_IMAGES.python,
         'python', '-u', fileName,
       ];
     }
 
     if (ext === '.java') {
+      const className = fileName.replace(/\.java$/, '');
+      const cpArg = depConfig.javaClasspath ? `-cp "${depConfig.javaClasspath}"` : '-cp "/tmp/classes"';
+      const compileCp = depConfig.javaClasspath ? `-cp "${depConfig.javaClasspath}"` : '';
       return [
         ...baseArgs,
-        '--volume', `${workspaceDir}:/workspace`,
         DOCKER_IMAGES.java,
-        'sh', '-c', `javac *.java 2>/dev/null; java "${fileName}"`,
+        'sh', '-c', `mkdir -p /tmp/classes && ((javac ${compileCp} -d /tmp/classes *.java 2>/dev/null) || javac ${compileCp} -d /tmp/classes "${fileName}") && java ${cpArg} "${className}"`,
       ];
     }
 
@@ -538,7 +953,7 @@ if (process.platform === 'win32') {
 
     if (!entry) {
       for (const [k, v] of this.runningContainers.entries()) {
-        if (k === envKey || v.workspaceId === envKey || (envKey && envKey.includes(v.workspaceId))) {
+        if (k === envKey || v.workspaceId === envKey) {
           targetKey = k;
           entry = v;
           break;
@@ -549,13 +964,13 @@ if (process.platform === 'win32') {
     if (!entry) return false;
 
     const { process: child, containerName, timeoutHandle, safeExit, isDocker } = entry;
-    console.log(`[Execution Engine] Stopping execution for ${targetKey}: ${containerName || 'Local Host Process'}`);
+    console.log(`[Execution Engine] Stopping execution for ${targetKey}: ${containerName || 'Container Process'}`);
 
     if (timeoutHandle) clearTimeout(timeoutHandle);
 
-    // 1. If it's a Docker container, stop it via docker kill
+    // 1. Force-remove the Docker container so running OR Created containers never linger
     if (isDocker && containerName && !skipDockerKill) {
-      spawn(DOCKER_COMMAND, ['kill', containerName], { shell: false })
+      spawn(DOCKER_COMMAND, ['rm', '-f', containerName], { shell: false })
         .on('error', () => { /* container may already be stopped */ });
     }
 
@@ -659,12 +1074,12 @@ if (process.platform === 'win32') {
 
 
 
-      // Ask Docker to stop the container and wait for the command to finish.
+      // Ask Docker to force-remove the container and wait for completion.
       if (isDocker && containerName) {
         await new Promise((resolve) => {
           const dockerStop = spawn(
             DOCKER_COMMAND,
-            ['kill', containerName],
+            ['rm', '-f', containerName],
             { shell: false }
           );
 
@@ -760,9 +1175,19 @@ if (process.platform === 'win32') {
     }
 
     const isDocker = await this.isDockerRunning();
-    if (!isDocker && process.env.REQUIRE_DOCKER === 'true') {
-      throw new Error('Docker engine is offline and REQUIRE_DOCKER=true is enforced.');
+    if (!isDocker) {
+      throw new Error('Runtime environment not available. Docker engine is not running.');
     }
+
+    const ecosystem = ext === '.py' ? 'python' : ext === '.java' ? 'java' : 'node';
+    const depConfig = this.resolveProjectDependencies({
+      workspaceId,
+      workspaceDir,
+      targetSubDir: fileSubDir,
+      mode: 'file',
+      ecosystem,
+      readOnly: true,
+    });
 
     const clampedTimeout = Math.min(Math.max(Number(timeoutMs) || 5000, 500), 15000);
     const normalizeOut = (str = '') =>
@@ -780,61 +1205,52 @@ if (process.platform === 'win32') {
         let stderr = '';
         let timedOut = false;
 
-        let cmd;
-        let args;
-        let cwd = path.dirname(safeFilePath);
+        const caseContainerName = this._makeContainerName(workspaceId, 'judge', true, `tc${idx + 1}`);
+        const image = ext === '.py' ? DOCKER_IMAGES.python : ext === '.java' ? DOCKER_IMAGES.java : DOCKER_IMAGES.node;
+        const containerWorkDir = fileSubDir === '.' || fileSubDir === '' ? '/workspace' : `/workspace/${fileSubDir}`;
+        const className = fileName.replace(/\.java$/, '');
+        const cpArg = depConfig.javaClasspath ? `-cp "${depConfig.javaClasspath}"` : '-cp "/tmp/classes"';
+        const compileCp = depConfig.javaClasspath ? `-cp "${depConfig.javaClasspath}"` : '';
+        const innerCmd =
+          ext === '.py'
+            ? `python -u "${fileName}"`
+            : ext === '.java'
+            ? `mkdir -p /tmp/classes && ((javac ${compileCp} -d /tmp/classes *.java 2>/dev/null) || javac ${compileCp} -d /tmp/classes "${fileName}") && java ${cpArg} "${className}"`
+            : `node "${fileName}"`;
 
-        if (isDocker) {
-          const image = ext === '.py' ? DOCKER_IMAGES.python : ext === '.java' ? DOCKER_IMAGES.java : DOCKER_IMAGES.node;
-          const containerWorkDir = fileSubDir === '.' || fileSubDir === '' ? '/workspace' : `/workspace/${fileSubDir}`;
-          const innerCmd =
-            ext === '.py'
-              ? `python3 -u "${fileName}"`
-              : ext === '.java'
-              ? `javac "${fileName}" && java "${fileName.replace(/\.java$/, '')}"`
-              : `node "${fileName}"`;
+        const args = [
+          'run',
+          '--rm',
+          '-i',
+          '--name', caseContainerName,
+          '--network', 'none',
+          '--memory', DOCKER_MEMORY_LIMIT,
+          '--memory-swap', DOCKER_MEMORY_SWAP,
+          '--cpus', DOCKER_CPU_LIMIT,
+          '--pids-limit', DOCKER_PIDS_LIMIT,
+          '--cap-drop', 'ALL',
+          '--security-opt', 'no-new-privileges',
+          '-v', `${workspaceDir}:/workspace:ro`,
+        ];
 
-          cmd = 'docker';
-          args = [
-            'run',
-            '--rm',
-            '-i',
-            '--network', 'none',
-            '--memory', DOCKER_MEMORY_LIMIT,
-            '--cpus', DOCKER_CPU_LIMIT,
-            '-v', `${workspaceDir}:/workspace:rw`,
-            '-w', containerWorkDir,
-            image,
-            'sh', '-c', innerCmd,
-          ];
-          cwd = workspaceDir;
-        } else {
-          if (ext === '.py') {
-            cmd = process.platform === 'win32' ? 'python' : 'python3';
-            args = ['-u', fileName];
-          } else if (ext === '.java') {
-            const className = fileName.replace(/\.java$/, '');
-            cmd = process.platform === 'win32' ? 'cmd' : 'sh';
-            args = process.platform === 'win32'
-              ? ['/c', `javac "${fileName}" && java "${className}"`]
-              : ['-c', `javac "${fileName}" && java "${className}"`];
-          } else {
-            cmd = process.execPath;
-            args = [fileName];
-          }
+        for (const mount of depConfig.mounts) {
+          args.push('-v', `${mount.hostPath}:${mount.containerPath}:ro`);
+        }
+        for (const envEntry of depConfig.envVars) {
+          args.push('-e', envEntry);
         }
 
-        const child = spawn(cmd, args, {
-          cwd,
+        args.push('-w', containerWorkDir, image, 'sh', '-c', innerCmd);
+
+        const child = spawn(DOCKER_COMMAND, args, {
+          cwd: workspaceDir,
           shell: false,
-          env: {
-            PATH: process.env.PATH,
-            NODE_ENV: 'production',
-          },
         });
 
         const timer = setTimeout(() => {
           timedOut = true;
+          spawn(DOCKER_COMMAND, ['rm', '-f', caseContainerName], { shell: false })
+            .on('error', () => {});
           try {
             if (process.platform === 'win32' && child.pid) {
               spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { shell: false });

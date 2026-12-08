@@ -1,0 +1,21 @@
+# Optional unified multi-runtime sandbox container for CodeSync terminals.
+# Build once on the host/EC2 to allow mixed Node + Python + Java + CLI tools
+# in a single terminal container:
+#   docker build -t codesync-sandbox:latest -f backend/Dockerfile.sandbox backend
+#
+# When not built, CodeSync automatically selects the pulled Alpine runtime images
+# (node:22-alpine, python:3.12-alpine, eclipse-temurin:21-jdk-alpine) per command/project.
+
+FROM node:22-alpine
+
+RUN apk add --no-cache \
+    bash \
+    git \
+    curl \
+    python3 \
+    py3-pip \
+    openjdk21-jdk \
+    maven
+
+WORKDIR /workspace
+CMD ["/bin/sh"]
