@@ -652,6 +652,35 @@ if (isNewWorkspaceJoin) {
       });
     });
 
+    // Server-relayed audio fallback when direct P2P WebRTC is blocked by NAT/firewalls
+    socket.on('voice-audio-chunk', ({ workspaceId, toSocketIds, pcm, sampleRate = 16000 } = {}) => {
+      if (!inRoom(workspaceId) || !pcm) return;
+      const roomName = `workspace:${workspaceId}`;
+      const call = activeCalls.get(roomName);
+      if (!call || !call.participants.has(socket.id)) return;
+
+      const sender = call.participants.get(socket.id);
+      if (sender?.muted) return;
+
+      const payload = {
+        from: socket.id,
+        pcm,
+        sampleRate,
+      };
+
+      const targets = Array.isArray(toSocketIds) && toSocketIds.length > 0
+        ? toSocketIds
+        : [...call.participants.keys()];
+
+      for (const targetId of targets) {
+        if (!targetId || targetId === socket.id || !call.participants.has(targetId)) continue;
+        const target = workspaceNamespace.sockets.get(targetId);
+        if (target && target.rooms.has(roomName)) {
+          target.volatile.emit('voice-audio-chunk', payload);
+        }
+      }
+    });
+
     socket.on('voice-stop', ({ workspaceId } = {}) => {
       if (!inRoom(workspaceId)) return;
       const roomName = `workspace:${workspaceId}`;

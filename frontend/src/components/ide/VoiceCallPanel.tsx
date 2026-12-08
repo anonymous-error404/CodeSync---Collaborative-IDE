@@ -258,7 +258,8 @@ export default function VoiceCallPanel({
             {mergedParticipants.map((p) => {
               const avatarBg = getAvatarColor(p.username || 'U');
               const isSpeaking = p.speaking && !p.muted;
-              const isPeerConnected = p.isMe || p.peerState === 'connected';
+              const isPeerConnected = p.isMe || p.peerState === 'connected' || p.peerState === 'relay';
+              const isRelay = !p.isMe && p.peerState === 'relay';
               const isPeerConnecting = !p.isMe && (!p.peerState || p.peerState === 'connecting' || p.peerState === 'new');
 
               return (
@@ -314,6 +315,8 @@ export default function VoiceCallPanel({
                           ? '#3fb950'
                           : isPeerConnecting
                           ? '#f59e0b'
+                          : isRelay
+                          ? '#58a6ff'
                           : 'var(--muted)',
                       }}
                     >
@@ -323,6 +326,8 @@ export default function VoiceCallPanel({
                         ? 'Muted'
                         : isPeerConnecting
                         ? 'Connecting audio…'
+                        : isRelay
+                        ? 'Relay Audio'
                         : isPeerConnected
                         ? (p.role || 'Connected')
                         : `Audio: ${p.peerState}`}
