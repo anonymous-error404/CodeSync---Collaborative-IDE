@@ -7,7 +7,7 @@ import {
   Users, Layers, MessageSquare,
   Phone,
   Lock, Unlock, Hand, HelpCircle, Bell, Radio, GraduationCap,
-  Eye, Send, EyeOff, Briefcase, Trophy,
+  Eye, Send, Briefcase, Trophy,
   Maximize2, Minimize2, ChevronUp, ChevronDown, GitPullRequest,
   Cpu, GitBranch, FolderOpen, ChevronRight, Globe, Activity, ShieldCheck, Split, RefreshCw
 } from 'lucide-react';
@@ -1012,7 +1012,12 @@ export function IDEShell({ workspace, myRole = 'owner', onBack, onReloadIde }: P
 
     socket.on('chat-history', ({ messages }: { messages: ChatMessage[] }) => {
       if (Array.isArray(messages)) {
-        setChatMessages(messages);
+        setChatMessages((prev) => {
+          if (prev.length === 0) return messages;
+          const seen = new Set(messages.map((m) => m.id));
+          const extra = prev.filter((m) => !seen.has(m.id));
+          return [...messages, ...extra];
+        });
       }
     });
 
@@ -1603,15 +1608,6 @@ export function IDEShell({ workspace, myRole = 'owner', onBack, onReloadIde }: P
     } finally {
       setSessionLoading(false);
     }
-  };
-
-  const handleToggleFocusMode = async () => {
-    const next = !isFocusMode;
-    const currentPath = activeTab?.path || null;
-    setIsFocusMode(next);
-    setFocusedFilePath(next ? currentPath : null);
-    socketRef.current?.emit('session:focus', { workspaceId: workspace.id, filePath: currentPath, enabled: next });
-    await collabService.setFocusMode(workspace.id, next, currentPath, token).catch(() => {});
   };
 
   const handleLockAll = async () => {
@@ -2487,18 +2483,6 @@ export function IDEShell({ workspace, myRole = 'owner', onBack, onReloadIde }: P
           <div className="flex items-center gap-2">
             {isTeacher ? (
               <>
-                {/* Focus Mode toggle */}
-                <button
-                  onClick={handleToggleFocusMode}
-                  className={`flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
-                    isFocusMode ? 'btn-physical-primary' : 'btn-physical-surface'
-                  }`}
-                  title="Students will automatically follow whatever file you open"
-                >
-                  {isFocusMode ? <Eye size={12} /> : <EyeOff size={12} />}
-                  {isFocusMode ? 'Focus ON' : 'Focus OFF'}
-                </button>
-
                 {/* Lock All / Unlock All */}
                 <button
                   onClick={handleLockAll}

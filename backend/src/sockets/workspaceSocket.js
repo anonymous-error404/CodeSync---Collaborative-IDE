@@ -6,7 +6,7 @@ import { setPortNotifier, getPreviewPort } from '../services/previewService.js';
 import attachWhiteboardSocketHandlers from './whiteboardSocket.js';
 import jwt from 'jsonwebtoken';
 import { JWT_SECRET } from '../config/authConfig.js';
-import { WorkspaceMember, TeachingSession, WorkspaceLock, LineComment, User } from '../models/index.js';
+import { WorkspaceMember, TeachingSession, WorkspaceLock, LineComment, User, ChatMessage } from '../models/index.js';
 import { checkPathLocked } from '../controllers/lockController.js';
 import { otManager } from '../services/otEngine.js';
 
@@ -146,8 +146,46 @@ function initWorkspaceSockets(io) {
 
   // Room voice call tracking: roomName -> { starterSocketId, starterName, startedAt, participants: Map<socketId, Participant> }
   const activeCalls = new Map();
-  // In-memory chat history: workspaceId -> Message[] (capped at 200 messages)
+  // In-memory chat history cache backed by ChatMessage DB table
   const workspaceChatHistory = new Map();
+
+  const loadChatHistory = async (workspaceId) => {
+    if (workspaceChatHistory.has(workspaceId)) {
+      return workspaceChatHistory.get(workspaceId);
+    }
+    try {
+      const rows = await ChatMessage.findAll({
+        where: { workspaceId },
+        order: [['createdAt', 'DESC']],
+        limit: 200,
+      });
+      const history = rows
+        .reverse()
+        .map((r) => ({
+          id: r.id,
+          sender: r.sender,
+          text: r.text,
+          timestamp: r.timestamp,
+        }));
+      workspaceChatHistory.set(workspaceId, history);
+      return history;
+    } catch (err) {
+      console.error('[Chat] Failed to load chat history:', err.message);
+      return [];
+    }
+  };
+
+  const ACCESS_NORMALIZATION_MAP = {
+    comment: 'commenter',
+    commenter: 'commenter',
+    view: 'viewer',
+    viewer: 'viewer',
+    edit: 'editor',
+    editor: 'editor',
+    'no-view': 'no-view',
+  };
+
+  const normalizeStudentAccess = (access) => ACCESS_NORMALIZATION_MAP[access] || null;
 
   const getCallSnapshot = (call) => ({
     active: true,
@@ -332,8 +370,8 @@ cancelWorkspaceHibernation(workspaceId);
       }
 
       // Notify client of currently active web preview port if running
-      // Send chat history to joining client
-      const chatHistory = workspaceChatHistory.get(workspaceId) || [];
+      // Send persisted chat history to joining client
+      const chatHistory = await loadChatHistory(workspaceId);
       socket.emit('chat-history', { messages: chatHistory });
 
       const previewInfo = getPreviewPort(workspaceId);
@@ -536,27 +574,43 @@ if (isNewWorkspaceJoin) {
       if (wsId) broadcastFileTreeUpdate(wsId);
     });
 
-    // Real-time workspace chat
-    socket.on('chatMessage', ({ workspaceId, id, text, timestamp }) => {
+    // Real-time workspace chat (persisted in SQLite)
+    socket.on('chatMessage', async ({ workspaceId, id, text, timestamp }) => {
       if (!workspaceId || typeof text !== 'string') return;
       const clean = text.trim().slice(0, 2000);
       if (!clean) return;
 
+      const msgId = id || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const messageObj = {
-        id: id || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        id: msgId,
         sender: socket.username || 'Collaborator',
         text: clean,
         timestamp: timestamp || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       };
 
-      if (!workspaceChatHistory.has(workspaceId)) {
-        workspaceChatHistory.set(workspaceId, []);
+      const history = await loadChatHistory(workspaceId);
+      if (!history.some((m) => m.id === messageObj.id)) {
+        history.push(messageObj);
+        if (history.length > 200) history.shift();
       }
-      const history = workspaceChatHistory.get(workspaceId);
-      history.push(messageObj);
-      if (history.length > 200) history.shift();
 
       socket.to(`workspace:${workspaceId}`).emit('chatMessage', messageObj);
+
+      try {
+        await ChatMessage.findOrCreate({
+          where: { id: messageObj.id },
+          defaults: {
+            id: messageObj.id,
+            workspaceId,
+            userId: socket.userId || null,
+            sender: messageObj.sender,
+            text: messageObj.text,
+            timestamp: messageObj.timestamp,
+          },
+        });
+      } catch (err) {
+        console.error('[Chat] Failed to persist chat message:', err.message);
+      }
     });
 
     // ── Collaborative Group Voice Call (full-mesh WebRTC signaling) ──
@@ -1545,13 +1599,11 @@ void flightRecorderService.record(workspaceId, {
         return;
       }
 
-      const validAccess = ['no-view', 'viewer', 'editor', 'view', 'edit'];
-      if (!validAccess.includes(access)) {
-        socket.emit('workspace-error', { message: 'Invalid access level. Must be view or edit' });
+      const normalizedAccess = normalizeStudentAccess(access);
+      if (!normalizedAccess) {
+        socket.emit('workspace-error', { message: 'Invalid access level. Must be view, comment, or edit' });
         return;
       }
-
-      const normalizedAccess = (access === 'view' || access === 'viewer') ? 'viewer' : (access === 'edit' || access === 'editor') ? 'editor' : 'no-view';
 
       // Admin/teacher cannot change their own access
       if (Number(userId) === Number(socket.userId)) {
@@ -1588,10 +1640,10 @@ void flightRecorderService.record(workspaceId, {
         const roomSockets = await workspaceNamespace.in(`workspace:${workspaceId}`).fetchSockets();
         for (const s of roomSockets) {
           if (Number(s.userId) === Number(userId)) {
-            s.studentAccess = access;
+            s.studentAccess = normalizedAccess;
             s.emit('member:access_updated', {
               workspaceId,
-              studentAccess: access,
+              studentAccess: normalizedAccess,
               updatedBy: socket.username,
             });
 
@@ -1616,7 +1668,7 @@ void flightRecorderService.record(workspaceId, {
         workspaceNamespace.to(`workspace:${workspaceId}`).emit('member:access_changed', {
           workspaceId,
           userId,
-          studentAccess: access,
+          studentAccess: normalizedAccess,
           updatedBy: socket.username,
         });
       } catch (err) {
@@ -1643,13 +1695,11 @@ void flightRecorderService.record(workspaceId, {
         return;
       }
 
-      const validAccess = ['no-view', 'viewer', 'editor', 'view', 'edit'];
-      if (!validAccess.includes(access)) {
-        socket.emit('workspace-error', { message: 'Invalid access level' });
+      const normalizedAccess = normalizeStudentAccess(access);
+      if (!normalizedAccess) {
+        socket.emit('workspace-error', { message: 'Invalid access level. Must be view, comment, or edit' });
         return;
       }
-
-      const normalizedAccess = (access === 'view' || access === 'viewer') ? 'viewer' : (access === 'edit' || access === 'editor') ? 'editor' : 'no-view';
 
       try {
         const isActorOwner = socket.role === 'owner' || socket.role === 'admin';
@@ -1679,11 +1729,11 @@ void flightRecorderService.record(workspaceId, {
             s.studentAccess = normalizedAccess;
             s.emit('member:access_updated', {
               workspaceId,
-              studentAccess: access,
+              studentAccess: normalizedAccess,
               updatedBy: socket.username,
             });
 
-            if (access !== 'no-view') {
+            if (normalizedAccess !== 'no-view') {
               try {
                 const fileTree = await storageService.getFileTree(workspaceId);
                 s.emit('workspace-ready', {
@@ -1703,7 +1753,7 @@ void flightRecorderService.record(workspaceId, {
           workspaceNamespace.to(`workspace:${workspaceId}`).emit('member:access_changed', {
             workspaceId,
             userId: uid,
-            studentAccess: access,
+            studentAccess: normalizedAccess,
             updatedBy: socket.username,
           });
         }

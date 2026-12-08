@@ -8,6 +8,7 @@ import ProjectTask from './ProjectTask.js';
 import CodeReview from './CodeReview.js';
 import WorkspaceLock from './WorkspaceLock.js';
 import LineComment from './LineComment.js';
+import ChatMessage from './ChatMessage.js';
 
 // Feature 5 Models
 import PreviewEnvironment from './PreviewEnvironment.js';
@@ -76,6 +77,7 @@ const db = {
   CodeReview,
   WorkspaceLock,
   LineComment,
+  ChatMessage,
   PreviewEnvironment,
   PreviewAnnotation,
   ReviewMemo,
@@ -370,6 +372,7 @@ export {
   CodeReview,
   WorkspaceLock,
   LineComment,
+  ChatMessage,
   PreviewEnvironment,
   PreviewAnnotation,
   ReviewMemo,
