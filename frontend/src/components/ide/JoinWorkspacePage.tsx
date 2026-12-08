@@ -50,8 +50,6 @@ export function JoinWorkspacePage({ inviteCode, onJoined }: Props) {
       className="flex flex-col items-center justify-center min-h-screen p-6 relative"
       style={{
         background: 'var(--bg)',
-        backgroundImage: 'radial-gradient(circle, rgba(180,184,196,0.25) 1px, transparent 1px)',
-        backgroundSize: '24px 24px',
       }}
     >
       <div

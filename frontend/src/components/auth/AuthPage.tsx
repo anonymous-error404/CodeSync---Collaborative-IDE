@@ -252,8 +252,6 @@ function LeftArchitecturalPanel() {
         width: '50%',
         background: 'var(--bg)',
         borderRight: '1px solid var(--border)',
-        backgroundImage: 'var(--grid-pattern)',
-        backgroundSize: '24px 24px',
       }}
     >
       {/* Top Branding & Version Label */}
@@ -408,10 +406,6 @@ export function AuthPage() {
       {/* Right Panel — Skeuomorphic Form Card Container */}
       <div
         className="flex-1 flex flex-col items-center justify-center p-6 sm:p-12 relative"
-        style={{
-          backgroundImage: 'radial-gradient(circle, rgba(180,184,196,0.25) 1px, transparent 1px)',
-          backgroundSize: '28px 28px',
-        }}
       >
         {/* Mobile-only logo */}
         <div className="lg:hidden flex items-center gap-3 mb-8">
@@ -427,17 +421,6 @@ export function AuthPage() {
             borderRadius: 'var(--radius-xl)',
           }}
         >
-          {/* Card Header Strip (Matches Invoice/Scale tab in reference image) */}
-          <div className="card-header-tab">
-            <div className="flex items-center gap-2">
-              <span className="anchor-dot" />
-              <span>NODE: AUTH_GATEWAY</span>
-            </div>
-            <span className="text-[10px] font-mono" style={{ color: 'var(--muted)' }}>
-              PORT: 5000 // TLS 1.3
-            </span>
-          </div>
-
           <div className="p-7 sm:p-8">
             {/* Title & subtitle */}
             <div className="mb-6">

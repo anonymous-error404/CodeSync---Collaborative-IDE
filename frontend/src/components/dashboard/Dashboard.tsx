@@ -525,8 +525,6 @@ export function Dashboard({ onOpen }: Props) {
           className="skeuo-card mb-7"
           style={{
             padding: 0,
-            backgroundImage: 'radial-gradient(circle, rgba(180,184,196,0.18) 1px, transparent 1px)',
-            backgroundSize: '24px 24px',
           }}
         >
           <div className="card-header-tab">

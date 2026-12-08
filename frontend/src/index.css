@@ -342,10 +342,9 @@ body {
   position: relative;
 }
 
-/* Blueprint / Schematic Dot Grid */
+/* Solid background (dot pattern disabled) */
 .bg-schematic-grid {
-  background-image: var(--grid-pattern);
-  background-size: 24px 24px;
+  background-image: none;
 }
 
 /* ─────────────────────────────────────────────
